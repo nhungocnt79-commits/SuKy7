@@ -1,0 +1,6 @@
+{
+  "name": "Sử ký 7 — Học tập thích ứng Lịch sử lớp 7",
+  "description": "Nền tảng học tập và thích ứng cá nhân hóa môn Lịch sử lớp 7 - Học kì I dành cho học sinh và giáo viên.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

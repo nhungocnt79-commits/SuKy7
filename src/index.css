@@ -1,0 +1,41 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Be Vietnam Pro", system-ui, -apple-system, sans-serif;
+  --font-serif: "Cormorant Garamond", Georgia, serif;
+  --color-brand-brown: #705E38;
+  --color-brand-brown-dark: #5B4B2C;
+  --color-brand-gold: #E0C88B;
+  --color-brand-sand: #F1E8D8;
+  --color-canvas: #F8F7F2;
+  --color-ink: #173B30;
+  --color-ink-muted: #5E6862;
+  --color-sage: #E7EFE9;
+  --color-sage-strong: #135A46;
+  --color-warn: #B96B3D;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: var(--color-canvas);
+    color: var(--color-ink);
+  }
+
+  h1, h2, h3 {
+    text-wrap: balance;
+  }
+
+  button:not(:disabled),
+  a[href] {
+    cursor: pointer;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.pb-safe {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
