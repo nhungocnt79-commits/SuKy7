@@ -1,8 +1,12 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
   ArrowDown,
   Check,
+  CloudUpload,
   Download,
+  FileSpreadsheet,
+  Loader2,
   Lock,
   Plus,
   Search,
@@ -15,13 +19,24 @@ import {
 import { parseUsersCsv, serializeUsersCsv } from '../../data/users';
 import type { Account, AccountRoleLabel } from '../../types';
 
+export interface FirebaseSeedUiState {
+  status: 'idle' | 'running' | 'success' | 'error';
+  message: string;
+  completed: number;
+  total: number;
+}
+
 interface TeacherUsersViewProps {
   currentUserId: string;
+  isAdmin?: boolean;
   accounts: Account[];
   onAddAccount: (account: Account) => void;
   onUpdateAccount: (account: Account) => void;
   onDeleteAccount: (accountId: string) => void;
   onImportAccounts: (imported: Account[]) => void;
+  onSeedFirebase?: () => void;
+  seedState?: FirebaseSeedUiState;
+  onOpenAnalyticsExport?: () => void;
 }
 
 type RoleFilter = 'all' | 'HocSinh' | 'GiaoVien' | 'Admin';
@@ -29,11 +44,15 @@ type StatusFilter = 'all' | 'HoatDong' | 'TamKhoa';
 
 export function TeacherUsersView({
   currentUserId,
+  isAdmin = false,
   accounts,
   onAddAccount,
   onUpdateAccount,
   onDeleteAccount,
   onImportAccounts,
+  onSeedFirebase,
+  seedState,
+  onOpenAnalyticsExport,
 }: TeacherUsersViewProps) {
   const [search, setSearch] = useState('');
   const [roleFilter, setRoleFilter] = useState<RoleFilter>('all');
@@ -261,6 +280,77 @@ export function TeacherUsersView({
           </button>
         </div>
       </div>
+
+      {/* Admin Firebase Seed & Analytics Export Panel */}
+      {isAdmin && onSeedFirebase && (
+        <div className="rounded-[22px] bg-[#F1E8D8] border border-[#E0C88B]/80 p-4 sm:p-5 space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <p className="text-xs font-bold tracking-wider text-[#705E38] uppercase">
+                QUẢN TRỊ CƠ SỞ DỮ LIỆU FIREBASE
+              </p>
+              <p className="text-sm text-[#3E3726] mt-0.5">
+                Đẩy toàn bộ tài khoản, ngân hàng câu hỏi và đề kiểm tra gốc lên Cloud Firestore
+                (không trùng lặp).
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={seedState?.status === 'running'}
+                onClick={onSeedFirebase}
+                className="min-h-[44px] px-4 rounded-xl bg-[#705E38] hover:bg-[#5B4B2C] disabled:opacity-65 text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
+              >
+                {seedState?.status === 'running' ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <CloudUpload className="w-4 h-4 text-[#E0C88B]" />
+                )}
+                <span>
+                  {seedState?.status === 'running'
+                    ? 'Đang đồng bộ...'
+                    : 'Đồng bộ dữ liệu gốc lên Firebase'}
+                </span>
+              </button>
+
+              {onOpenAnalyticsExport && (
+                <button
+                  type="button"
+                  onClick={onOpenAnalyticsExport}
+                  className="min-h-[44px] px-4 rounded-xl bg-white hover:bg-[#F8F7F2] text-[#135A46] border border-[#D8CEB6] text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
+                >
+                  <FileSpreadsheet className="w-4 h-4" />
+                  <span>Xuất dữ liệu phân tích (CSV)</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {seedState && seedState.status !== 'idle' && (
+            <div
+              className={`rounded-xl px-3.5 py-2.5 text-xs font-medium flex items-center gap-2 ${
+                seedState.status === 'error'
+                  ? 'bg-[#F8EAE4] text-[#8C3F1E] border border-[#E6C3B3]'
+                  : seedState.status === 'success'
+                  ? 'bg-[#E7EFE9] text-[#135A46] border border-[#C3DACB]'
+                  : 'bg-white/90 text-[#705E38] border border-[#E0C88B]'
+              }`}
+            >
+              {seedState.status === 'running' && (
+                <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+              )}
+              {seedState.status === 'success' && <Check className="w-4 h-4 shrink-0" />}
+              {seedState.status === 'error' && <AlertCircle className="w-4 h-4 shrink-0" />}
+              <span className="flex-1">{seedState.message}</span>
+              {seedState.total > 0 && seedState.status === 'running' && (
+                <span className="font-bold tabular-nums shrink-0">
+                  {Math.round((seedState.completed / seedState.total) * 100)}%
+                </span>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Add User Primary CTA */}
       <button

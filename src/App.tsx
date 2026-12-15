@@ -11,10 +11,12 @@ import { PracticeView } from './components/student/PracticeView';
 import { ResultView } from './components/student/ResultView';
 import { StudentPathView } from './components/student/StudentPathView';
 import { TopicDetailView } from './components/student/TopicDetailView';
+import { FirebaseAnalyticsExportModal } from './components/teacher/FirebaseAnalyticsExportModal';
 import { TeacherQuestionBankView } from './components/teacher/TeacherQuestionBankView';
 import { TeacherReportView } from './components/teacher/TeacherReportView';
-import { TeacherUsersView } from './components/teacher/TeacherUsersView';
+import { TeacherUsersView, type FirebaseSeedUiState } from './components/teacher/TeacherUsersView';
 import {
+  INITIAL_EXAMS,
   INITIAL_QUESTIONS,
   LEARNING_MATERIALS,
   LESSON_TOPICS,
@@ -27,6 +29,22 @@ import {
   STUDENT_PROFILES,
 } from './data/users';
 import {
+  batchUpsertAccountsToFirestore,
+  deleteAccountFromFirestore,
+  deleteQuestionFromFirestore,
+  ensureAnonymousAuth,
+  getFriendlyFirebaseError,
+  saveQuizSubmissionToFirestore,
+  seedInitialDataToFirestore,
+  subscribeToMasteryProfiles,
+  subscribeToQuestions,
+  subscribeToSessions,
+  subscribeToUsers,
+  upsertAccountToFirestore,
+  upsertMasteryProfileToFirestore,
+  upsertQuestionToFirestore,
+} from './services/firestoreService';
+import {
   analyzeQuizBehavior,
   classifyQuestionHesitation,
   createSeedQuizHistoryForStudent,
@@ -36,6 +54,8 @@ import type {
   ActiveQuizDraft,
   CompanionMessage,
   CompletedQuizResult,
+  FirestoreMasteryProfileRecord,
+  FirestoreSessionRecord,
   MaterialItem,
   NotificationItem,
   Question,
@@ -118,11 +138,25 @@ export default function App() {
   const [isOfflineSimulated, setIsOfflineSimulated] = useState(false);
   const [toastMessage, setToastMessage] = useState<string>('');
 
+  // Firebase real-time state & Admin/Teacher controls
+  const [remoteSessions, setRemoteSessions] = useState<FirestoreSessionRecord[]>([]);
+  const [remoteMasteryProfiles, setRemoteMasteryProfiles] = useState<
+    FirestoreMasteryProfileRecord[]
+  >([]);
+  const [firebaseSyncError, setFirebaseSyncError] = useState<string>('');
+  const [analyticsExportOpen, setAnalyticsExportOpen] = useState<boolean>(false);
+  const [seedState, setSeedState] = useState<FirebaseSeedUiState>({
+    status: 'idle',
+    message: '',
+    completed: 0,
+    total: 0,
+  });
+
   const showToast = (msg: string) => {
     setToastMessage(msg);
     setTimeout(() => {
       setToastMessage((curr) => (curr === msg ? '' : curr));
-    }, 3200);
+    }, 3600);
   };
 
   // Sync changes to localStorage
@@ -181,6 +215,7 @@ export default function App() {
     };
     const handleOnline = () => {
       setIsOfflineSimulated(false);
+      setFirebaseSyncError('');
     };
     window.addEventListener('offline', handleOffline);
     window.addEventListener('online', handleOnline);
@@ -189,6 +224,111 @@ export default function App() {
       window.removeEventListener('online', handleOnline);
     };
   }, [session?.role]);
+
+  // Real-time Firestore `onSnapshot` subscriptions with clean unsubscribe
+  useEffect(() => {
+    if (!session) return;
+
+    let cancelled = false;
+    const unsubscribers: Array<() => void> = [];
+
+    const startListeners = async () => {
+      try {
+        await ensureAnonymousAuth();
+        if (cancelled) return;
+
+        const handleSyncError = (msg: string) => {
+          if (!cancelled) {
+            setFirebaseSyncError(msg);
+          }
+        };
+
+        // Sync live question bank for all roles
+        unsubscribers.push(
+          subscribeToQuestions((remoteQuestions) => {
+            if (!cancelled && remoteQuestions.length > 0) {
+              setQuestions(remoteQuestions);
+              setFirebaseSyncError('');
+            }
+          }, handleSyncError)
+        );
+
+        // Sync live mastery_profiles for both Teacher/Admin (class report) & Student (cross-device sync)
+        unsubscribers.push(
+          subscribeToMasteryProfiles((remoteList) => {
+            if (cancelled) return;
+            setRemoteMasteryProfiles(remoteList);
+            setFirebaseSyncError('');
+
+            // Hydrate logged-in student's own topic progress if newer remote data exists
+            if (session.role === 'student') {
+              const myDocs = remoteList.filter((m) => m.userId === session.account.id);
+              if (myDocs.length > 0) {
+                setProgressByStudent((prev) => {
+                  const base =
+                    prev[session.account.id] ||
+                    createInitialProgressForStudent(session.account.id);
+                  const nextMap = { ...base };
+                  myDocs.forEach((docItem) => {
+                    if (!docItem.topicId) return;
+                    const existing = nextMap[docItem.topicId];
+                    nextMap[docItem.topicId] = {
+                      topicId: docItem.topicId,
+                      status: docItem.status,
+                      completedParts: Math.max(
+                        existing?.completedParts ?? 0,
+                        docItem.completedParts
+                      ),
+                      mastery: Math.max(existing?.mastery ?? 0, docItem.mastery),
+                      lastSavedAt: docItem.lastSavedAt || existing?.lastSavedAt || '',
+                      weakSubTopic: docItem.weakSubTopic ?? existing?.weakSubTopic,
+                    };
+                  });
+                  return { ...prev, [session.account.id]: nextMap };
+                });
+              }
+            }
+          }, handleSyncError)
+        );
+
+        // Teacher & Admin real-time subscriptions to `users` and `sessions`
+        if (session.role === 'teacher') {
+          unsubscribers.push(
+            subscribeToUsers((remoteUsers) => {
+              if (!cancelled && remoteUsers.length > 0) {
+                setAccounts(remoteUsers);
+                setFirebaseSyncError('');
+              }
+            }, handleSyncError)
+          );
+
+          unsubscribers.push(
+            subscribeToSessions((liveSess) => {
+              if (!cancelled) {
+                setRemoteSessions(liveSess);
+                setFirebaseSyncError('');
+              }
+            }, handleSyncError)
+          );
+        }
+      } catch (error) {
+        if (!cancelled) {
+          setFirebaseSyncError(getFriendlyFirebaseError(error));
+        }
+      }
+    };
+
+    void startListeners();
+
+    return () => {
+      cancelled = true;
+      unsubscribers.forEach((unsub) => {
+        try {
+          unsub();
+        } catch {}
+      });
+    };
+  }, [session?.role, session?.account.id]);
 
   // Active student's isolated progress & quiz draft
   const activeStudentId = session?.role === 'student' ? session.account.id : 'ND03';
@@ -211,9 +351,18 @@ export default function App() {
     }));
   };
 
-  // Merge live student progress overrides back into Teacher's class profiles for EVERY student who studied
+  // Merge local progress + real-time Firestore `mastery_profiles` & `sessions` into Teacher/Admin class profiles
   const liveProfiles = useMemo<Record<string, StudentPerformanceProfile>>(() => {
-    const merged: Record<string, StudentPerformanceProfile> = { ...profiles };
+    const merged: Record<string, StudentPerformanceProfile> = {};
+    Object.entries(profiles).forEach(([id, prof]) => {
+      merged[id] = {
+        ...prof,
+        topicMastery: { ...prof.topicMastery },
+        levelScores: { ...prof.levelScores },
+      };
+    });
+
+    // 1. Merge local per-student progress
     Object.entries(progressByStudent).forEach(([studentId, map]) => {
       const base = merged[studentId];
       if (!base) return;
@@ -239,8 +388,77 @@ export default function App() {
         topicMastery,
       };
     });
+
+    // 2. Merge real-time Firestore `mastery_profiles`
+    const remoteByStudent = new Map<string, FirestoreMasteryProfileRecord[]>();
+    remoteMasteryProfiles.forEach((rec) => {
+      if (!rec.userId) return;
+      const list = remoteByStudent.get(rec.userId) || [];
+      list.push(rec);
+      remoteByStudent.set(rec.userId, list);
+    });
+
+    remoteByStudent.forEach((records, studentId) => {
+      const base = merged[studentId] || {
+        studentId,
+        className: records[0]?.className || '7A',
+        overallMastery: 0,
+        completedLessons: 0,
+        totalLessons: LESSON_TOPICS.length,
+        weeklyMinutes: 20,
+        streakDays: 1,
+        levelScores: { nhanBiet: 70, thongHieu: 65, vanDung: 55 },
+        suggestedReviewTopic: 'Xã hội phong kiến Tây Âu',
+        topicMastery: { CD01: 0, CD02: 0, CD03: 0, CD04: 0, CD05: 0 },
+        recentActivity: [],
+      };
+
+      const topicMastery: Record<string, number> = { ...base.topicMastery };
+      let completedLessons = base.completedLessons;
+      let latestWeak = base.suggestedReviewTopic;
+
+      records.forEach((r) => {
+        if (r.topicId) {
+          topicMastery[r.topicId] = Math.max(topicMastery[r.topicId] ?? 0, r.mastery);
+        }
+        if (r.weakSubTopic) {
+          latestWeak = r.weakSubTopic;
+        }
+      });
+
+      const remoteCompleted = records.filter((r) => r.status === 'completed').length;
+      completedLessons = Math.max(completedLessons, remoteCompleted);
+
+      const assessedScores = Object.values(topicMastery).filter((v) => v > 0);
+      const computedAvg =
+        assessedScores.length > 0
+          ? Math.round(assessedScores.reduce((a, b) => a + b, 0) / assessedScores.length)
+          : base.overallMastery;
+
+      merged[studentId] = {
+        ...base,
+        overallMastery: computedAvg,
+        completedLessons,
+        suggestedReviewTopic: latestWeak,
+        topicMastery,
+        levelScores: {
+          nhanBiet: Math.min(100, Math.round(computedAvg + 8)),
+          thongHieu: computedAvg,
+          vanDung: Math.max(20, Math.round(computedAvg - 10)),
+        },
+      };
+    });
+
+    // 3. Reflect real-time `sessions` weekly study minutes & score updates
+    remoteSessions.forEach((sess) => {
+      const target = merged[sess.userId];
+      if (!target) return;
+      const addedMin = Math.max(1, Math.round((sess.totalTimeSec || 60) / 60));
+      target.weeklyMinutes = Math.max(target.weeklyMinutes, addedMin + 15);
+    });
+
     return merged;
-  }, [profiles, progressByStudent]);
+  }, [profiles, progressByStudent, remoteMasteryProfiles, remoteSessions]);
 
   // Login & Logout handlers
   const handleLogin = (role: UserRole, account: Account) => {
@@ -346,28 +564,47 @@ export default function App() {
 
   const handleSavePartProgress = (topicId: string, completedParts: number) => {
     const nowStr = formatCurrentTime();
+    const existingMap =
+      progressByStudent[activeStudentId] || createInitialProgressForStudent(activeStudentId);
+    const current = existingMap[topicId] || {
+      topicId,
+      status: 'in_progress' as const,
+      completedParts: 0,
+      mastery: 0,
+      lastSavedAt: nowStr,
+    };
+    const nextProgress: TopicProgressState = {
+      ...current,
+      status: current.status === 'locked' ? 'in_progress' : current.status,
+      completedParts: Math.max(current.completedParts, completedParts),
+      lastSavedAt: nowStr,
+    };
+
     setProgressByStudent((prev) => {
       const studentMap = prev[activeStudentId] || createInitialProgressForStudent(activeStudentId);
-      const current = studentMap[topicId] || {
-        topicId,
-        status: 'in_progress',
-        completedParts: 0,
-        mastery: 0,
-        lastSavedAt: nowStr,
-      };
       return {
         ...prev,
         [activeStudentId]: {
           ...studentMap,
-          [topicId]: {
-            ...current,
-            status: current.status === 'locked' ? 'in_progress' : current.status,
-            completedParts: Math.max(current.completedParts, completedParts),
-            lastSavedAt: nowStr,
-          },
+          [topicId]: nextProgress,
         },
       };
     });
+
+    if (session?.role === 'student') {
+      const topic = LESSON_TOPICS.find((t) => t.id === topicId);
+      if (topic) {
+        void upsertMasteryProfileToFirestore({
+          account: session.account,
+          topic,
+          progress: nextProgress,
+        }).then((res) => {
+          if (!res.ok && res.error) {
+            setFirebaseSyncError(res.error);
+          }
+        });
+      }
+    }
   };
 
   const handleFinishQuiz = (finalDraft: ActiveQuizDraft) => {
@@ -457,19 +694,21 @@ export default function App() {
       completedDateLabel: `Hôm nay · ${syncedAt}`,
     };
 
+    const shouldComplete = computedNewMastery >= 80 || wrongRecords.length === 0;
+    const updatedTopicProgress: TopicProgressState = {
+      topicId: topic.id,
+      status: shouldComplete ? 'completed' : 'in_progress',
+      completedParts: topic.parts.length,
+      mastery: computedNewMastery,
+      lastSavedAt: syncedAt,
+      weakSubTopic: firstWrongQ?.subTopic,
+    };
+
     setProgressByStudent((prev) => {
       const studentMap = {
         ...(prev[activeStudentId] || createInitialProgressForStudent(activeStudentId)),
       };
-      const shouldComplete = computedNewMastery >= 80 || wrongRecords.length === 0;
-      studentMap[topic.id] = {
-        topicId: topic.id,
-        status: shouldComplete ? 'completed' : 'in_progress',
-        completedParts: topic.parts.length,
-        mastery: computedNewMastery,
-        lastSavedAt: syncedAt,
-        weakSubTopic: firstWrongQ?.subTopic,
-      };
+      studentMap[topic.id] = updatedTopicProgress;
       if (computedNewMastery >= 75) {
         const nextTopic = LESSON_TOPICS.find((t) => t.number === topic.number + 1);
         if (nextTopic && studentMap[nextTopic.id]?.status === 'locked') {
@@ -490,6 +729,26 @@ export default function App() {
         [activeStudentId]: [result, ...existing].slice(0, 20),
       };
     });
+
+    // Real-time persistence to Firestore: `sessions`, `answer_logs`, and `mastery_profiles`
+    if (session?.role === 'student') {
+      void saveQuizSubmissionToFirestore({
+        account: session.account,
+        topic,
+        result,
+        questions,
+        updatedTopicProgress,
+        examId: `EX_${topic.id}`,
+      }).then((res) => {
+        if (res.ok) {
+          setFirebaseSyncError('');
+          showToast('Đã đồng bộ kết quả & nhật ký làm bài lên Firebase!');
+        } else if (res.error) {
+          setFirebaseSyncError(res.error);
+          showToast('Đã lưu cục bộ — chưa đồng bộ được lên Firebase (kiểm tra mạng/quyền).');
+        }
+      });
+    }
 
     setLastResult(result);
     setCurrentQuizDraft(null);
@@ -521,10 +780,13 @@ export default function App() {
     setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
   };
 
-  // Account CRUD & CSV Import handlers
+  // Account CRUD & CSV Import handlers (synced to Firestore `users`)
   const handleAddAccount = (newAcc: Account) => {
     setAccounts((prev) => [newAcc, ...prev]);
     showToast(`Đã thêm tài khoản ${newAcc.fullName}`);
+    void upsertAccountToFirestore(newAcc).then((res) => {
+      if (!res.ok && res.error) setFirebaseSyncError(res.error);
+    });
   };
 
   const handleUpdateAccount = (updated: Account) => {
@@ -533,11 +795,17 @@ export default function App() {
       setSession({ ...session, account: updated });
     }
     showToast(`Đã cập nhật tài khoản ${updated.fullName}`);
+    void upsertAccountToFirestore(updated).then((res) => {
+      if (!res.ok && res.error) setFirebaseSyncError(res.error);
+    });
   };
 
   const handleDeleteAccount = (accountId: string) => {
     setAccounts((prev) => prev.filter((a) => a.id !== accountId));
     showToast(`Đã xóa tài khoản ${accountId}`);
+    void deleteAccountFromFirestore(accountId).then((res) => {
+      if (!res.ok && res.error) setFirebaseSyncError(res.error);
+    });
   };
 
   const handleImportAccounts = (imported: Account[]) => {
@@ -548,22 +816,80 @@ export default function App() {
       return Array.from(byUsername.values());
     });
     showToast(`Đã nhập và đồng bộ ${imported.length} tài khoản từ CSV`);
+    void batchUpsertAccountsToFirestore(imported).then((res) => {
+      if (!res.ok && res.error) setFirebaseSyncError(res.error);
+    });
   };
 
-  // Question CRUD handlers
+  // Question CRUD handlers (synced to Firestore `questions`)
   const handleAddQuestion = (newQ: Question) => {
     setQuestions((prev) => [newQ, ...prev]);
     showToast(`Đã lưu câu hỏi ${newQ.id} vào ngân hàng`);
+    void upsertQuestionToFirestore(newQ).then((res) => {
+      if (!res.ok && res.error) setFirebaseSyncError(res.error);
+    });
   };
 
   const handleUpdateQuestion = (updatedQ: Question) => {
     setQuestions((prev) => prev.map((q) => (q.id === updatedQ.id ? updatedQ : q)));
     showToast(`Đã cập nhật câu hỏi ${updatedQ.id}`);
+    void upsertQuestionToFirestore(updatedQ).then((res) => {
+      if (!res.ok && res.error) setFirebaseSyncError(res.error);
+    });
   };
 
   const handleDeleteQuestion = (questionId: string) => {
     setQuestions((prev) => prev.filter((q) => q.id !== questionId));
     showToast(`Đã xóa câu hỏi ${questionId}`);
+    void deleteQuestionFromFirestore(questionId).then((res) => {
+      if (!res.ok && res.error) setFirebaseSyncError(res.error);
+    });
+  };
+
+  // Admin 1-Click Seed Data to Firestore (`users`, `questions`, `exams`)
+  const handleSeedFirebase = async () => {
+    if (seedState.status === 'running') return;
+    setSeedState({
+      status: 'running',
+      message: 'Đang khởi tạo kết nối và chuẩn bị lô dữ liệu gốc...',
+      completed: 0,
+      total: accounts.length + questions.length + INITIAL_EXAMS.length,
+    });
+
+    const res = await seedInitialDataToFirestore({
+      accounts,
+      questions,
+      exams: INITIAL_EXAMS,
+      onProgress: (p) => {
+        setSeedState({
+          status: 'running',
+          message: p.stage,
+          completed: p.completed,
+          total: p.total,
+        });
+      },
+    });
+
+    if (res.ok) {
+      setFirebaseSyncError('');
+      setSeedState({
+        status: 'success',
+        message: `Đồng bộ hoàn tất! Đã ghi ${res.counts.users} tài khoản, ${res.counts.questions} câu hỏi và ${res.counts.exams} đề kiểm tra lên Firestore (không trùng lặp).`,
+        completed: res.counts.total,
+        total: res.counts.total,
+      });
+      showToast('Đã đồng bộ toàn bộ dữ liệu gốc lên Firebase!');
+    } else {
+      const errMsg = res.error || 'Không thể đồng bộ dữ liệu gốc lên Firebase.';
+      setFirebaseSyncError(errMsg);
+      setSeedState({
+        status: 'error',
+        message: errMsg,
+        completed: 0,
+        total: 0,
+      });
+      showToast('Đồng bộ Firebase gặp lỗi — vui lòng xem thông báo chi tiết.');
+    }
   };
 
   // Materials add & update handlers
@@ -749,6 +1075,16 @@ export default function App() {
             onReconnect={handleReconnectFromOffline}
           />
         )}
+
+        {toastMessage && (
+          <div
+            role="status"
+            className="fixed bottom-6 right-4 lg:right-6 z-50 rounded-2xl bg-[#173B30] text-white px-4 py-3 text-sm font-medium shadow-lg inline-flex items-center gap-2 max-w-md"
+          >
+            <CheckCircle2 className="w-4 h-4 text-[#E0C88B] shrink-0" />
+            <span>{toastMessage}</span>
+          </div>
+        )}
       </div>
     );
   }
@@ -813,20 +1149,30 @@ export default function App() {
         {/* TEACHER & ADMIN VIEWS */}
         {role === 'teacher' && activeTab === 'report' && (
           <TeacherReportView
+            isAdmin={account.role === 'Admin'}
             accounts={accounts}
             profiles={liveProfiles}
+            liveSessions={remoteSessions}
+            firebaseError={firebaseSyncError}
             onSendSupportSuggestion={handleTeacherSendSupport}
+            onSeedFirebase={handleSeedFirebase}
+            seedState={seedState}
+            onOpenAnalyticsExport={() => setAnalyticsExportOpen(true)}
           />
         )}
 
         {role === 'teacher' && activeTab === 'users' && (
           <TeacherUsersView
             currentUserId={account.id}
+            isAdmin={account.role === 'Admin'}
             accounts={accounts}
             onAddAccount={handleAddAccount}
             onUpdateAccount={handleUpdateAccount}
             onDeleteAccount={handleDeleteAccount}
             onImportAccounts={handleImportAccounts}
+            onSeedFirebase={handleSeedFirebase}
+            seedState={seedState}
+            onOpenAnalyticsExport={() => setAnalyticsExportOpen(true)}
           />
         )}
 
@@ -887,11 +1233,17 @@ export default function App() {
         )}
       </AppShell>
 
+      {/* Firestore Analytics CSV Export Modal (QTV & GV) */}
+      <FirebaseAnalyticsExportModal
+        isOpen={analyticsExportOpen}
+        onClose={() => setAnalyticsExportOpen(false)}
+      />
+
       {/* Subtle Toast Feedback */}
       {toastMessage && (
         <div
           role="status"
-          className="fixed bottom-20 lg:bottom-6 right-4 lg:right-6 z-50 rounded-2xl bg-[#173B30] text-white px-4 py-3 text-sm font-medium shadow-lg inline-flex items-center gap-2"
+          className="fixed bottom-20 lg:bottom-6 right-4 lg:right-6 z-50 rounded-2xl bg-[#173B30] text-white px-4 py-3 text-sm font-medium shadow-lg inline-flex items-center gap-2 max-w-md"
         >
           <CheckCircle2 className="w-4 h-4 text-[#E0C88B] shrink-0" />
           <span>{toastMessage}</span>

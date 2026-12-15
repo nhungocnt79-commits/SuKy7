@@ -1,20 +1,52 @@
 import React, { useMemo, useState } from 'react';
-import { ArrowDown, ArrowRight, Check, Download, Search, Send, X } from 'lucide-react';
+import {
+  AlertCircle,
+  ArrowDown,
+  ArrowRight,
+  Check,
+  Clock,
+  CloudUpload,
+  Download,
+  FileSpreadsheet,
+  Loader2,
+  RefreshCw,
+  Search,
+  Send,
+  X,
+} from 'lucide-react';
 import { LESSON_TOPICS } from '../../data/curriculum';
-import type { Account, StudentPerformanceProfile } from '../../types';
+import type {
+  Account,
+  FirestoreSessionRecord,
+  StudentPerformanceProfile,
+} from '../../types';
+import { formatDurationVi } from '../../utils/quizAnalytics';
+import type { FirebaseSeedUiState } from './TeacherUsersView';
 
 interface TeacherReportViewProps {
+  isAdmin?: boolean;
   accounts: Account[];
   profiles: Record<string, StudentPerformanceProfile>;
+  liveSessions?: FirestoreSessionRecord[];
+  firebaseError?: string;
   onSendSupportSuggestion: (studentId: string, text: string) => void;
+  onSeedFirebase?: () => void;
+  seedState?: FirebaseSeedUiState;
+  onOpenAnalyticsExport?: () => void;
 }
 
 type MasteryBandFilter = 'all' | 'strong' | 'progress' | 'support';
 
 export function TeacherReportView({
+  isAdmin = false,
   accounts,
   profiles,
+  liveSessions = [],
+  firebaseError = '',
   onSendSupportSuggestion,
+  onSeedFirebase,
+  seedState,
+  onOpenAnalyticsExport,
 }: TeacherReportViewProps) {
   const [selectedClass, setSelectedClass] = useState<'7A' | '7B' | '7C' | 'all'>('7A');
   const [selectedSemester, setSelectedSemester] = useState<'HK1' | 'HK2'>('HK1');
@@ -198,10 +230,17 @@ export function TeacherReportView({
           </div>
         </div>
 
-        <div className="flex items-center gap-3">
-          <span className="text-xs text-[#6E7772] uppercase tracking-wide">
-            CSDL KHỐI 7 · CẬP NHẬT 19:46
-          </span>
+        <div className="flex items-center gap-2.5 flex-wrap">
+          {onOpenAnalyticsExport && (
+            <button
+              type="button"
+              onClick={onOpenAnalyticsExport}
+              className="min-h-[44px] px-4 rounded-2xl bg-[#E7EFE9] hover:bg-[#DCE7DF] text-[#135A46] text-sm font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap"
+            >
+              <FileSpreadsheet className="w-4 h-4" />
+              <span>Xuất dữ liệu phân tích (CSV)</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={handleExportCsv}
@@ -212,6 +251,66 @@ export function TeacherReportView({
           </button>
         </div>
       </div>
+
+      {/* Safe Firebase warning banner if offline or permission-denied */}
+      {firebaseError && (
+        <div
+          role="alert"
+          className="rounded-2xl bg-[#F8EAE4] border border-[#E6C3B3] px-4 py-3 text-xs sm:text-sm text-[#8C3F1E] flex items-start gap-2.5"
+        >
+          <AlertCircle className="w-4 h-4 shrink-0 text-[#B96B3D] mt-0.5" />
+          <span>{firebaseError}</span>
+        </div>
+      )}
+
+      {/* Admin One-Click Seed Data Panel on Report View */}
+      {isAdmin && onSeedFirebase && (
+        <div className="rounded-[22px] bg-[#F1E8D8] border border-[#E0C88B]/80 p-4 sm:p-5 space-y-2.5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <p className="text-xs font-bold tracking-wider text-[#705E38] uppercase">
+                ĐỒNG BỘ CƠ SỞ DỮ LIỆU GỐC (QTV)
+              </p>
+              <p className="text-sm text-[#3E3726] mt-0.5">
+                Khởi tạo 1 lần toàn bộ tài khoản, câu hỏi và đề kiểm tra lên Cloud Firestore.
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={seedState?.status === 'running'}
+              onClick={onSeedFirebase}
+              className="shrink-0 min-h-[44px] px-4 rounded-xl bg-[#705E38] hover:bg-[#5B4B2C] disabled:opacity-65 text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
+            >
+              {seedState?.status === 'running' ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <CloudUpload className="w-4 h-4 text-[#E0C88B]" />
+              )}
+              <span>
+                {seedState?.status === 'running'
+                  ? 'Đang đồng bộ...'
+                  : 'Đồng bộ dữ liệu gốc lên Firebase'}
+              </span>
+            </button>
+          </div>
+          {seedState && seedState.status !== 'idle' && (
+            <div
+              className={`rounded-xl px-3.5 py-2 text-xs font-medium flex items-center gap-2 ${
+                seedState.status === 'error'
+                  ? 'bg-[#F8EAE4] text-[#8C3F1E] border border-[#E6C3B3]'
+                  : seedState.status === 'success'
+                  ? 'bg-[#E7EFE9] text-[#135A46] border border-[#C3DACB]'
+                  : 'bg-white/90 text-[#705E38] border border-[#E0C88B]'
+              }`}
+            >
+              {seedState.status === 'running' && <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />}
+              {seedState.status === 'success' && <Check className="w-3.5 h-3.5 shrink-0" />}
+              {seedState.status === 'error' && <AlertCircle className="w-3.5 h-3.5 shrink-0" />}
+              <span>{seedState.message}</span>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* 3 KPI Stat Cards matching Screens 12 & 14 */}
       <div className="grid grid-cols-3 gap-3 sm:gap-4">
@@ -498,6 +597,74 @@ export function TeacherReportView({
           </div>
         )}
       </div>
+
+      {/* Real-time Student Submissions Feed from Firestore `sessions` */}
+      {liveSessions.length > 0 && (
+        <div className="rounded-[24px] bg-white border border-[#EAE4D6] p-5 sm:p-6 space-y-3.5">
+          <div className="flex items-baseline justify-between gap-2 flex-wrap">
+            <h2 className="text-lg sm:text-xl font-bold text-[#173B30]">
+              Bài nộp mới nhất ({liveSessions.length})
+            </h2>
+            <span className="text-xs font-semibold text-[#135A46]">
+              Cập nhật tự động khi học sinh nộp bài
+            </span>
+          </div>
+
+          <div className="divide-y divide-[#F0ECE1]">
+            {liveSessions.slice(0, 8).map((sess) => {
+              const topic = LESSON_TOPICS.find((t) => t.id === sess.topicId);
+              const hesitationColor =
+                sess.hesitationLevel === 'Cao'
+                  ? 'bg-[#F8EAE4] text-[#B96B3D]'
+                  : sess.hesitationLevel === 'Trung bình'
+                  ? 'bg-[#F1E8D8] text-[#705E38]'
+                  : 'bg-[#E7EFE9] text-[#135A46]';
+              return (
+                <div
+                  key={sess.sessionId}
+                  className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <p className="text-sm font-bold text-[#173B30]">{sess.studentName}</p>
+                      <span className="text-xs text-[#6E7772]">
+                        Lớp {sess.className || '7A'} · {topic ? `Bài ${topic.number}` : sess.topicId}
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded-lg text-[11px] font-semibold ${hesitationColor}`}
+                      >
+                        Phân vân: {sess.hesitationLevel || 'Thấp'}
+                      </span>
+                    </div>
+                    <p className="text-xs text-[#5E6862] mt-0.5 flex items-center gap-3 flex-wrap tabular-nums">
+                      <span>
+                        Đúng {sess.correctCount}/{sess.totalQuestions} câu ({sess.score}%)
+                      </span>
+                      <span className="inline-flex items-center gap-1">
+                        <Clock className="w-3 h-3 text-[#705E38]" />
+                        {formatDurationVi(sess.totalTimeSec || 1)}
+                      </span>
+                      <span className="inline-flex items-center gap-1">
+                        <RefreshCw className="w-3 h-3 text-[#705E38]" />
+                        Đổi {sess.totalAnswerChanges ?? 0} lần
+                      </span>
+                    </p>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => handleOpenStudentDetail(sess.userId)}
+                    className="self-start sm:self-center text-xs font-semibold text-[#135A46] hover:text-[#705E38] inline-flex items-center gap-1 shrink-0"
+                  >
+                    <span>Xem học sinh</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Mobile Export Button matching Screen 12 */}
       <div className="lg:hidden space-y-2.5">

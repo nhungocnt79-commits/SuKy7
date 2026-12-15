@@ -216,3 +216,73 @@ export interface NotificationItem {
   read: boolean;
   roleScope: UserRole | 'all';
 }
+
+export interface ExamItem {
+  id: string;
+  code: string;
+  title: string;
+  topicId: string;
+  semester: string;
+  examType: 'practice' | 'review' | 'midterm' | 'final';
+  durationMinutes: number;
+  questionIds: string[];
+  description: string;
+}
+
+export type FirestoreHesitationVi = 'Thấp' | 'Trung bình' | 'Cao';
+
+export interface FirestoreSessionRecord {
+  sessionId: string;
+  userId: string;
+  studentName: string;
+  className: string;
+  topicId: string;
+  examId: string;
+  sessionType: 'practice' | 'review' | 'exam';
+  score: number;
+  totalQuestions: number;
+  correctCount: number;
+  totalTimeSec: number;
+  averageGapSec?: number;
+  totalAnswerChanges?: number;
+  hesitationLevel?: FirestoreHesitationVi;
+  confidenceScore?: number;
+  verdictTitle?: string;
+  createdAt?: unknown;
+  createdAtIso?: string;
+}
+
+export interface FirestoreAnswerLogRecord {
+  logId?: string;
+  sessionId: string;
+  userId: string;
+  questionId: string;
+  topicId: string;
+  selectedAnswer: string;
+  correctAnswer: string;
+  isCorrect: boolean;
+  timeSpentSec: number;
+  gapFromPreviousSec?: number;
+  answerChanges: number;
+  hesitationLevel: FirestoreHesitationVi;
+  usedHint?: boolean;
+  createdAt?: unknown;
+  createdAtIso?: string;
+}
+
+export interface FirestoreMasteryProfileRecord {
+  id: string;
+  userId: string;
+  studentName: string;
+  className: string;
+  topicId: string;
+  topicTitle: string;
+  status: 'completed' | 'in_progress' | 'locked';
+  completedParts: number;
+  mastery: number;
+  weakSubTopic: string | null;
+  lastSavedAt: string;
+  updatedAt?: unknown;
+  updatedAtIso?: string;
+}
+

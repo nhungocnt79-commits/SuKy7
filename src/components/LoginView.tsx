@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { ArrowRight, Eye, EyeOff, HelpCircle, X } from 'lucide-react';
+import { AlertCircle, ArrowRight, Eye, EyeOff, HelpCircle, Loader2, X } from 'lucide-react';
 import { HERO_BANNER_SRC } from '../data/curriculum';
+import { ensureAnonymousAuth, lookupUserInFirestore } from '../services/firestoreService';
 import type { Account, UserRole } from '../types';
 import { BrandSeal, DongSonSunIcon, HistoricalBanner, KhueVanCacIcon } from './VnIcons';
 
@@ -20,63 +21,120 @@ const ROLE_PRESETS: Record<UserRole, { label: string; defaultUsername: string }>
   },
 };
 
+const SYSTEM_LOGIN_PASSWORD = 'suky72026';
+
 export function LoginView({ accounts, onLogin }: LoginViewProps) {
   const [selectedRole, setSelectedRole] = useState<UserRole>('student');
   const [username, setUsername] = useState<string>(ROLE_PRESETS.student.defaultUsername);
-  const [password, setPassword] = useState<string>('suky72026');
+  const [password, setPassword] = useState<string>('');
   const [showPassword, setShowPassword] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string>('');
+  const [hasPasswordError, setHasPasswordError] = useState<boolean>(false);
+  const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [showForgotModal, setShowForgotModal] = useState<boolean>(false);
 
   const handleRoleChange = (role: UserRole) => {
     setSelectedRole(role);
     setUsername(ROLE_PRESETS[role].defaultUsername);
     setErrorMessage('');
+    setHasPasswordError(false);
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmitting) return;
+    setHasPasswordError(false);
+    setErrorMessage('');
+
     const cleaned = username.trim().toLowerCase();
     if (!cleaned) {
       setErrorMessage('Vui lòng nhập tên đăng nhập.');
       return;
     }
-    if (!password.trim()) {
+    if (!password) {
+      setHasPasswordError(true);
       setErrorMessage('Vui lòng nhập mật khẩu.');
       return;
     }
-
-    const matched = accounts.find((acc) => acc.username.toLowerCase() === cleaned);
-
-    if (!matched) {
-      setErrorMessage(
-        'Không tìm thấy tên đăng nhập trong hệ thống. Vui lòng kiểm tra lại tài khoản được cấp.'
-      );
+    if (password !== SYSTEM_LOGIN_PASSWORD) {
+      setHasPasswordError(true);
+      setErrorMessage('Mật khẩu chưa chính xác');
       return;
     }
 
-    if (matched.status === 'TamKhoa') {
-      setErrorMessage(
-        'Tài khoản này hiện đang bị tạm khóa. Vui lòng liên hệ giáo viên hoặc quản trị viên.'
-      );
-      return;
-    }
+    setIsSubmitting(true);
+    try {
+      // 1. Initialize Firebase Anonymous Auth session (safe fallback if offline/disabled)
+      await ensureAnonymousAuth();
 
-    if (selectedRole === 'student' && matched.role !== 'HocSinh') {
-      setErrorMessage(
-        'Tài khoản này thuộc quyền Giáo viên / Quản trị viên. Vui lòng chuyển sang mục Giáo viên để đăng nhập.'
-      );
-      return;
-    }
+      // 2. Check Firestore `users` collection first; fallback to local accounts if not seeded or offline
+      let matched: Account | undefined;
+      const remoteLookup = await lookupUserInFirestore(cleaned);
+      if (remoteLookup.account) {
+        matched = remoteLookup.account;
+      } else {
+        matched = accounts.find((acc) => acc.username.toLowerCase() === cleaned);
+      }
 
-    if (selectedRole === 'teacher' && matched.role === 'HocSinh') {
-      setErrorMessage(
-        'Tài khoản này thuộc vai trò Học sinh. Vui lòng chuyển sang mục Học sinh để đăng nhập.'
-      );
-      return;
-    }
+      if (!matched) {
+        setErrorMessage(
+          'Không tìm thấy tên đăng nhập trong hệ thống. Vui lòng kiểm tra lại tài khoản được cấp.'
+        );
+        return;
+      }
 
-    onLogin(selectedRole, matched);
+      if (matched.status === 'TamKhoa') {
+        setErrorMessage(
+          'Tài khoản này hiện đang bị tạm khóa. Vui lòng liên hệ giáo viên hoặc quản trị viên.'
+        );
+        return;
+      }
+
+      if (selectedRole === 'student' && matched.role !== 'HocSinh') {
+        setErrorMessage(
+          'Tài khoản này thuộc quyền Giáo viên / Quản trị viên. Vui lòng chuyển sang mục Giáo viên để đăng nhập.'
+        );
+        return;
+      }
+
+      if (selectedRole === 'teacher' && matched.role === 'HocSinh') {
+        setErrorMessage(
+          'Tài khoản này thuộc vai trò Học sinh. Vui lòng chuyển sang mục Học sinh để đăng nhập.'
+        );
+        return;
+      }
+
+      onLogin(selectedRole, matched);
+    } catch {
+      const localMatch = accounts.find((acc) => acc.username.toLowerCase() === cleaned);
+      if (!localMatch) {
+        setErrorMessage(
+          'Không tìm thấy tên đăng nhập trong hệ thống. Vui lòng kiểm tra lại tài khoản được cấp.'
+        );
+        return;
+      }
+      if (localMatch.status === 'TamKhoa') {
+        setErrorMessage(
+          'Tài khoản này hiện đang bị tạm khóa. Vui lòng liên hệ giáo viên hoặc quản trị viên.'
+        );
+        return;
+      }
+      if (selectedRole === 'student' && localMatch.role !== 'HocSinh') {
+        setErrorMessage(
+          'Tài khoản này thuộc quyền Giáo viên / Quản trị viên. Vui lòng chuyển sang mục Giáo viên để đăng nhập.'
+        );
+        return;
+      }
+      if (selectedRole === 'teacher' && localMatch.role === 'HocSinh') {
+        setErrorMessage(
+          'Tài khoản này thuộc vai trò Học sinh. Vui lòng chuyển sang mục Học sinh để đăng nhập.'
+        );
+        return;
+      }
+      onLogin(selectedRole, localMatch);
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
@@ -205,8 +263,15 @@ export function LoginView({ accounts, onLogin }: LoginViewProps) {
                       onChange={(e) => {
                         setPassword(e.target.value);
                         setErrorMessage('');
+                        setHasPasswordError(false);
                       }}
-                      className="w-full min-h-[50px] rounded-2xl bg-white lg:bg-[#F8F7F2] border border-[#E5DEC9] pl-4 pr-20 text-base text-[#173B30] focus:outline-none focus:ring-2 focus:ring-[#705E38]/40 focus:border-[#705E38]"
+                      placeholder="Nhập mật khẩu đăng nhập"
+                      aria-invalid={hasPasswordError}
+                      className={`w-full min-h-[50px] rounded-2xl bg-white lg:bg-[#F8F7F2] border pl-4 pr-20 text-base text-[#173B30] placeholder:text-[#9CA39F] focus:outline-none focus:ring-2 ${
+                        hasPasswordError
+                          ? 'border-[#B96B3D] focus:ring-[#B96B3D]/30 focus:border-[#B96B3D]'
+                          : 'border-[#E5DEC9] focus:ring-[#705E38]/40 focus:border-[#705E38]'
+                      }`}
                     />
                     <button
                       type="button"
@@ -231,18 +296,29 @@ export function LoginView({ accounts, onLogin }: LoginViewProps) {
                 {errorMessage && (
                   <div
                     role="alert"
-                    className="rounded-xl bg-[#F8EAE4] border border-[#E6C3B3] px-3.5 py-2.5 text-sm font-medium text-[#8C3F1E]"
+                    className="rounded-xl bg-[#F8EAE4] border border-[#E6C3B3] px-3.5 py-2.5 text-sm font-medium text-[#8C3F1E] flex items-center gap-2"
                   >
-                    {errorMessage}
+                    <AlertCircle className="w-4 h-4 shrink-0 text-[#B96B3D]" />
+                    <span>{errorMessage}</span>
                   </div>
                 )}
 
                 <button
                   type="submit"
-                  className="w-full min-h-[52px] rounded-2xl bg-[#705E38] hover:bg-[#5B4B2C] active:scale-[0.99] text-white font-semibold text-base transition-all inline-flex items-center justify-center gap-2 shadow-xs"
+                  disabled={isSubmitting}
+                  className="w-full min-h-[52px] rounded-2xl bg-[#705E38] hover:bg-[#5B4B2C] active:scale-[0.99] disabled:opacity-75 text-white font-semibold text-base transition-all inline-flex items-center justify-center gap-2 shadow-xs"
                 >
-                  <span>Đăng nhập</span>
-                  <ArrowRight className="w-4 h-4" />
+                  {isSubmitting ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>Đang xác thực...</span>
+                    </>
+                  ) : (
+                    <>
+                      <span>Đăng nhập</span>
+                      <ArrowRight className="w-4 h-4" />
+                    </>
+                  )}
                 </button>
               </form>
 
