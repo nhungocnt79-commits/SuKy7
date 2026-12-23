@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { ArrowRight, BarChart3, Clock, RefreshCw } from 'lucide-react';
+import { ArrowRight, BarChart3, Clock, RefreshCw, TrendingUp } from 'lucide-react';
 import { LESSON_TOPICS } from '../../data/curriculum';
 import type { CompletedQuizResult, Question, TopicProgressState } from '../../types';
 import { formatDurationVi } from '../../utils/quizAnalytics';
@@ -12,6 +12,7 @@ interface CompetencyViewProps {
   questions: Question[];
   onStartReview: (topicId: string, weakSubTopic?: string) => void;
   onOpenTopic: (topicId: string) => void;
+  onOpenCharts?: () => void;
 }
 
 export function CompetencyView({
@@ -20,6 +21,7 @@ export function CompetencyView({
   questions,
   onStartReview,
   onOpenTopic,
+  onOpenCharts,
 }: CompetencyViewProps) {
   const [selectedHistoryId, setSelectedHistoryId] = useState<string>(quizHistory[0]?.id || '');
 
@@ -49,15 +51,17 @@ export function CompetencyView({
       (sum, item) => sum + item.analytics.totalAnswerChanges,
       0
     );
-    const avgConfidence = Math.round(
-      quizHistory.reduce((sum, item) => sum + item.analytics.confidenceScore, 0) /
-        quizHistory.length
+    const avgMasteryScore = Math.round(
+      quizHistory.reduce(
+        (sum, item) => sum + (item.analytics.masteryScore ?? item.masteryScore ?? 0),
+        0
+      ) / quizHistory.length
     );
     return {
       attemptCount: quizHistory.length,
       avgDurationSeconds: Math.round(totalSeconds / quizHistory.length),
       totalChanges,
-      avgConfidence,
+      avgMasteryScore,
     };
   }, [quizHistory]);
 
@@ -98,14 +102,39 @@ export function CompetencyView({
             {aggregateStats && (
               <div>
                 <p className="text-2xl font-bold text-white tabular-nums">
-                  {aggregateStats.avgConfidence}%
+                  {aggregateStats.avgMasteryScore}%
                 </p>
-                <p className="text-sm font-medium text-[#F1E8D8]/90 mt-0.5">độ tự tin làm bài</p>
+                <p className="text-sm font-medium text-[#F1E8D8]/90 mt-0.5">nắm chắc TB</p>
               </div>
             )}
           </div>
         </div>
       </div>
+
+      {/* Quick entry to Biểu đồ năng lực của tôi */}
+      {onOpenCharts && (
+        <button
+          type="button"
+          onClick={onOpenCharts}
+          className="w-full rounded-[22px] bg-[#E7EFE9] hover:bg-[#DCE7DF] border border-[#C3DACB] p-4 sm:p-5 flex items-center justify-between gap-3 transition-colors text-left"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-[#135A46] text-white flex items-center justify-center shrink-0">
+              <TrendingUp className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-sm sm:text-base font-bold text-[#173B30]">
+                Xem Biểu đồ năng lực của tôi
+              </p>
+              <p className="text-xs text-[#4F5953]">
+                So sánh chỉ số nắm chắc thực chất, tỷ lệ đúng theo từng chủ đề và tiến bộ qua các
+                lần làm bài.
+              </p>
+            </div>
+          </div>
+          <ArrowRight className="w-5 h-5 text-[#135A46] shrink-0" />
+        </button>
+      )}
 
       {/* Mastery by Topic matching Screen 07 */}
       <div>
@@ -173,7 +202,7 @@ export function CompetencyView({
                     key={item.id}
                     type="button"
                     onClick={() => setSelectedHistoryId(item.id)}
-                    className={`shrink-0 text-left rounded-2xl px-4 py-3 border transition-all min-w-[220px] ${
+                    className={`shrink-0 text-left rounded-2xl px-4 py-3 border transition-all min-w-[235px] ${
                       isSelected
                         ? 'bg-[#705E38] text-white border-[#705E38]'
                         : 'bg-white text-[#173B30] border-[#EAE4D6] hover:border-[#705E38]/50'
@@ -181,13 +210,25 @@ export function CompetencyView({
                   >
                     <div className="flex items-center justify-between gap-2 text-[11px] font-bold uppercase tracking-wider">
                       <span className={isSelected ? 'text-[#E0C88B]' : 'text-[#135A46]'}>
-                        {item.mode === 'review' ? 'Ôn tập' : 'Luyện tập'} · Bài {item.topicNumber}
+                        {item.mode === 'review'
+                          ? 'Ôn tập'
+                          : item.mode === 'challenge'
+                          ? 'Thử thách'
+                          : 'Luyện tập'}{' '}
+                        · Bài {item.topicNumber}
                       </span>
                       <span className="tabular-nums">
-                        {item.correctCount}/{item.totalCount} đúng
+                        {item.analytics.accuracyRate}% đúng · {item.analytics.masteryScore}% chắc
                       </span>
                     </div>
                     <p className="text-sm font-bold mt-1 truncate">{item.topicTitle}</p>
+                    <p
+                      className={`text-[11px] font-semibold mt-0.5 truncate ${
+                        isSelected ? 'text-[#E0C88B]' : 'text-[#705E38]'
+                      }`}
+                    >
+                      {item.analytics.learnerState}
+                    </p>
                     <div
                       className={`flex items-center gap-3 text-[11px] mt-1.5 tabular-nums ${
                         isSelected ? 'text-[#F1E8D8]' : 'text-[#5E6862]'

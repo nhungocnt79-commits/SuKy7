@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   ArrowDown,
   ArrowRight,
   Check,
@@ -84,13 +85,18 @@ export function TeacherReportView({
   const filteredClassStudents = useMemo(() => {
     const q = studentSearch.trim().toLowerCase();
     return classStudents.filter(({ account, profile }) => {
+      const isBehaviorRisk =
+        profile.latestLearnerState === 'Cảnh báo: Chọn bừa / Làm ẩu' ||
+        profile.latestLearnerState === 'Hổng kiến thức & Lúng túng' ||
+        profile.latestLearnerState === 'Ngộ nhận kiến thức (Hiểu nhầm)';
       const matchesBand =
         bandFilter === 'all' ||
-        (bandFilter === 'strong' && profile.overallMastery >= 80) ||
+        (bandFilter === 'strong' && profile.overallMastery >= 80 && !isBehaviorRisk) ||
         (bandFilter === 'progress' &&
           profile.overallMastery >= 50 &&
-          profile.overallMastery < 80) ||
-        (bandFilter === 'support' && profile.overallMastery < 50);
+          profile.overallMastery < 80 &&
+          !isBehaviorRisk) ||
+        (bandFilter === 'support' && (profile.overallMastery < 50 || isBehaviorRisk));
       const matchesQuery =
         !q ||
         account.fullName.toLowerCase().includes(q) ||
@@ -110,9 +116,76 @@ export function TeacherReportView({
   }, [classStudents]);
 
   const needSupportStudents = useMemo(
-    () => classStudents.filter((s) => s.profile.overallMastery < 50),
+    () =>
+      classStudents.filter(
+        (s) =>
+          s.profile.overallMastery < 50 ||
+          s.profile.latestLearnerState === 'Cảnh báo: Chọn bừa / Làm ẩu' ||
+          s.profile.latestLearnerState === 'Hổng kiến thức & Lúng túng' ||
+          s.profile.latestLearnerState === 'Ngộ nhận kiến thức (Hiểu nhầm)'
+      ),
     [classStudents]
   );
+
+  // Real-time behavior risk alerts from live sessions & student profiles (Requirement 5)
+  const behaviorAlertStudents = useMemo(() => {
+    const classStudentIds = new Set(classStudents.map((s) => s.account.id));
+    const alerts: Array<{
+      userId: string;
+      studentName: string;
+      className: string;
+      learnerState: string;
+      accuracyRate: number;
+      masteryScore: number;
+      avgTimeSec: number;
+      rapidGuessCount: number;
+      topicId?: string;
+    }> = [];
+    const seen = new Set<string>();
+
+    const isAlertState = (state?: string) =>
+      state === 'Cảnh báo: Chọn bừa / Làm ẩu' ||
+      state === 'Hổng kiến thức & Lúng túng' ||
+      state === 'Ngộ nhận kiến thức (Hiểu nhầm)';
+
+    liveSessions.forEach((sess) => {
+      if (selectedClass !== 'all' && sess.className !== selectedClass) return;
+      if (seen.has(sess.userId)) return;
+      if (isAlertState(sess.learnerState)) {
+        seen.add(sess.userId);
+        alerts.push({
+          userId: sess.userId,
+          studentName: sess.studentName,
+          className: sess.className || '7A',
+          learnerState: sess.learnerState,
+          accuracyRate: sess.accuracyRate,
+          masteryScore: sess.masteryScore,
+          avgTimeSec: sess.avgTimeSec,
+          rapidGuessCount: sess.rapidGuessCount,
+          topicId: sess.topicId,
+        });
+      }
+    });
+
+    classStudents.forEach(({ account, profile }) => {
+      if (!classStudentIds.has(account.id) || seen.has(account.id)) return;
+      if (isAlertState(profile.latestLearnerState)) {
+        seen.add(account.id);
+        alerts.push({
+          userId: account.id,
+          studentName: account.fullName,
+          className: account.className || '7A',
+          learnerState: profile.latestLearnerState || '',
+          accuracyRate: profile.latestAccuracyRate ?? profile.overallMastery,
+          masteryScore: profile.overallMastery,
+          avgTimeSec: profile.latestAvgTimeSec ?? 0,
+          rapidGuessCount: profile.latestRapidGuessCount ?? 0,
+        });
+      }
+    });
+
+    return alerts;
+  }, [liveSessions, classStudents, selectedClass]);
 
   const levelAverages = useMemo(() => {
     if (classStudents.length === 0) {
@@ -133,7 +206,19 @@ export function TeacherReportView({
   const priorityStudent = needSupportStudents[0] || classStudents[0];
   const inspected = classStudents.find((s) => s.account.id === selectedStudentId);
 
-  const getStatusInfo = (mastery: number) => {
+  const getStatusInfo = (mastery: number, learnerState?: string) => {
+    if (learnerState === 'Cảnh báo: Chọn bừa / Làm ẩu') {
+      return { label: 'Cảnh báo: Chọn bừa / Làm ẩu', color: 'text-[#9F2D19] font-bold' };
+    }
+    if (learnerState === 'Hổng kiến thức & Lúng túng') {
+      return { label: 'Hổng kiến thức & Lúng túng', color: 'text-[#9F2D19] font-semibold' };
+    }
+    if (learnerState === 'Ngộ nhận kiến thức (Hiểu nhầm)') {
+      return { label: 'Ngộ nhận kiến thức', color: 'text-[#B96B3D] font-semibold' };
+    }
+    if (learnerState === 'Nắm cơ bản nhưng chưa chắc chắn') {
+      return { label: 'Nắm cơ bản · Chưa chắc', color: 'text-[#705E38] font-medium' };
+    }
     if (mastery >= 80) return { label: 'Vững vàng', color: 'text-[#135A46] font-medium' };
     if (mastery >= 50) return { label: 'Đang tiến bộ', color: 'text-[#5E6862]' };
     return { label: 'Cần hỗ trợ', color: 'text-[#B96B3D] font-semibold' };
@@ -141,14 +226,14 @@ export function TeacherReportView({
 
   const handleExportCsv = () => {
     const header =
-      'MaND,TenDangNhap,HoTen,Email,Lop,TrangThaiTaiKhoan,ThanhThao(%),MucDoDanhGia,GoiYOnTap\n';
+      'MaND,TenDangNhap,HoTen,Email,Lop,TrangThaiTaiKhoan,ThanhThao(%),TrangThaiHanhVi,GoiYOnTap\n';
     const rows = classStudents
       .map(
         ({ account, profile }) =>
           `${account.id},${account.username},"${account.fullName}",${account.email},${
             account.className || '7A'
           },${account.status},${profile.overallMastery},"${
-            getStatusInfo(profile.overallMastery).label
+            getStatusInfo(profile.overallMastery, profile.latestLearnerState).label
           }","${profile.suggestedReviewTopic}"`
       )
       .join('\n');
@@ -167,11 +252,21 @@ export function TeacherReportView({
     const target = classStudents.find((s) => s.account.id === studentId);
     setSelectedStudentId(studentId);
     setNoteSent(false);
-    setSupportNote(
-      target
-        ? `Gợi ý con ôn nhanh phần "${target.profile.suggestedReviewTopic}" (khoảng 5 phút) rồi thử lại 3 câu củng cố nhé!`
-        : ''
-    );
+    if (target?.profile.latestLearnerState === 'Cảnh báo: Chọn bừa / Làm ẩu') {
+      setSupportNote(
+        `Cô nhận thấy con chọn đáp án hơi nhanh (TB ${target.profile.latestAvgTimeSec || 4}s/câu) nên dễ bỏ sót dữ kiện. Con hãy đọc lại phần lý thuyết cốt lõi rồi làm chậm có gợi ý nhé!`
+      );
+    } else if (target?.profile.latestLearnerState === 'Hổng kiến thức & Lúng túng') {
+      setSupportNote(
+        `Con nên xem lại Sơ đồ tư duy phần "${target.profile.suggestedReviewTopic}" để hệ thống hóa từ khóa trước khi làm lại 3 câu củng cố nhé!`
+      );
+    } else {
+      setSupportNote(
+        target
+          ? `Gợi ý con ôn nhanh phần "${target.profile.suggestedReviewTopic}" (khoảng 5 phút) rồi thử lại 3 câu củng cố nhé!`
+          : ''
+      );
+    }
   };
 
   const handleSendNote = (e: React.FormEvent) => {
@@ -309,6 +404,77 @@ export function TeacherReportView({
               <span>{seedState.message}</span>
             </div>
           )}
+        </div>
+      )}
+
+      {/* Real-time Behavior Risk Alerts for "Chọn bừa / Làm ẩu" & "Hổng kiến thức" (Requirement 5) */}
+      {behaviorAlertStudents.length > 0 && (
+        <div className="rounded-[24px] bg-[#FDF4EE] border border-[#E6B8A2] p-5 space-y-3">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-2">
+              <div className="w-8 h-8 rounded-xl bg-[#B93822] text-white flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-4 h-4" />
+              </div>
+              <div>
+                <p className="text-xs font-bold tracking-wider text-[#9F2D19] uppercase">
+                  CẢNH BÁO HÀNH VI THỜI GIAN THỰC ({behaviorAlertStudents.length} HỌC SINH)
+                </p>
+                <p className="text-xs text-[#6B3B24]">
+                  Phát hiện học sinh có dấu hiệu Chọn bừa / Làm ẩu, Ngộ nhận hoặc Hổng kiến thức
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+            {behaviorAlertStudents.slice(0, 6).map((alert) => {
+              const isRapid = alert.learnerState === 'Cảnh báo: Chọn bừa / Làm ẩu';
+              const topic = alert.topicId
+                ? LESSON_TOPICS.find((t) => t.id === alert.topicId)
+                : undefined;
+              return (
+                <button
+                  key={alert.userId}
+                  type="button"
+                  onClick={() => handleOpenStudentDetail(alert.userId)}
+                  className="text-left rounded-2xl bg-white border border-[#E6C3B3] hover:border-[#B93822] p-3.5 transition-colors space-y-1.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-bold text-[#173B30] truncate">
+                      {alert.studentName}{' '}
+                      <span className="text-xs font-medium text-[#6E7772]">
+                        (Lớp {alert.className})
+                      </span>
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded-lg text-[10px] font-bold shrink-0 ${
+                        isRapid
+                          ? 'bg-[#B93822] text-white'
+                          : 'bg-[#F8EAE4] text-[#9F2D19]'
+                      }`}
+                    >
+                      {isRapid ? 'Chọn bừa / Làm ẩu' : alert.learnerState}
+                    </span>
+                  </div>
+                  <p className="text-xs text-[#5E6862] tabular-nums flex items-center gap-3 flex-wrap">
+                    <span>
+                      Đúng: <strong className="text-[#173B30]">{alert.accuracyRate}%</strong>
+                    </span>
+                    <span>
+                      Nắm chắc: <strong className="text-[#9F2D19]">{alert.masteryScore}%</strong>
+                    </span>
+                    {alert.avgTimeSec > 0 && <span>TB {alert.avgTimeSec}s/câu</span>}
+                    {alert.rapidGuessCount > 0 && (
+                      <span className="text-[#9F2D19] font-semibold">
+                        {alert.rapidGuessCount} câu ≤ 5s
+                      </span>
+                    )}
+                    {topic && <span>· Bài {topic.number}</span>}
+                  </p>
+                </button>
+              );
+            })}
+          </div>
         </div>
       )}
 
@@ -540,7 +706,7 @@ export function TeacherReportView({
             </thead>
             <tbody className="divide-y divide-[#F0ECE1] text-sm">
               {displayedStudents.map(({ account, profile }) => {
-                const status = getStatusInfo(profile.overallMastery);
+                const status = getStatusInfo(profile.overallMastery, profile.latestLearnerState);
                 return (
                   <tr key={account.id} className="hover:bg-[#F8F7F2] transition-colors">
                     <td className="py-3.5 px-4">
@@ -613,12 +779,17 @@ export function TeacherReportView({
           <div className="divide-y divide-[#F0ECE1]">
             {liveSessions.slice(0, 8).map((sess) => {
               const topic = LESSON_TOPICS.find((t) => t.id === sess.topicId);
-              const hesitationColor =
-                sess.hesitationLevel === 'Cao'
-                  ? 'bg-[#F8EAE4] text-[#B96B3D]'
-                  : sess.hesitationLevel === 'Trung bình'
-                  ? 'bg-[#F1E8D8] text-[#705E38]'
-                  : 'bg-[#E7EFE9] text-[#135A46]';
+              const isRapidAlert = sess.learnerState === 'Cảnh báo: Chọn bừa / Làm ẩu';
+              const isGapOrMisconception =
+                sess.learnerState === 'Hổng kiến thức & Lúng túng' ||
+                sess.learnerState === 'Ngộ nhận kiến thức (Hiểu nhầm)';
+              const stateBadgeClass = isRapidAlert
+                ? 'bg-[#B93822] text-white'
+                : isGapOrMisconception
+                ? 'bg-[#F8EAE4] text-[#9F2D19]'
+                : sess.learnerState === 'Nắm cơ bản nhưng chưa chắc chắn'
+                ? 'bg-[#F1E8D8] text-[#705E38]'
+                : 'bg-[#E7EFE9] text-[#135A46]';
               return (
                 <div
                   key={sess.sessionId}
@@ -630,19 +801,32 @@ export function TeacherReportView({
                       <span className="text-xs text-[#6E7772]">
                         Lớp {sess.className || '7A'} · {topic ? `Bài ${topic.number}` : sess.topicId}
                       </span>
-                      <span
-                        className={`px-2 py-0.5 rounded-lg text-[11px] font-semibold ${hesitationColor}`}
-                      >
-                        Phân vân: {sess.hesitationLevel || 'Thấp'}
-                      </span>
+                      {sess.learnerState && (
+                        <span
+                          className={`px-2 py-0.5 rounded-lg text-[11px] font-bold ${stateBadgeClass}`}
+                        >
+                          {sess.learnerState}
+                        </span>
+                      )}
                     </div>
                     <p className="text-xs text-[#5E6862] mt-0.5 flex items-center gap-3 flex-wrap tabular-nums">
                       <span>
-                        Đúng {sess.correctCount}/{sess.totalQuestions} câu ({sess.score}%)
+                        Đúng {sess.correctCount}/{sess.totalQuestions} (
+                        <strong>{sess.accuracyRate}%</strong>)
+                      </span>
+                      <span>
+                        Nắm chắc:{' '}
+                        <strong
+                          className={
+                            sess.masteryScore < 50 ? 'text-[#9F2D19]' : 'text-[#135A46]'
+                          }
+                        >
+                          {sess.masteryScore}%
+                        </strong>
                       </span>
                       <span className="inline-flex items-center gap-1">
                         <Clock className="w-3 h-3 text-[#705E38]" />
-                        {formatDurationVi(sess.totalTimeSec || 1)}
+                        {formatDurationVi(sess.totalTimeSec || 1)} (TB {sess.avgTimeSec}s/câu)
                       </span>
                       <span className="inline-flex items-center gap-1">
                         <RefreshCw className="w-3 h-3 text-[#705E38]" />
@@ -711,6 +895,32 @@ export function TeacherReportView({
             </div>
 
             <div className="p-6 overflow-y-auto space-y-5">
+              {inspected.profile.latestLearnerState && (
+                <div
+                  className={`rounded-2xl p-3.5 border text-xs space-y-1 ${
+                    inspected.profile.latestLearnerState === 'Cảnh báo: Chọn bừa / Làm ẩu' ||
+                    inspected.profile.latestLearnerState === 'Hổng kiến thức & Lúng túng' ||
+                    inspected.profile.latestLearnerState === 'Ngộ nhận kiến thức (Hiểu nhầm)'
+                      ? 'bg-[#FDF4EE] border-[#E6B8A2] text-[#8C2B19]'
+                      : 'bg-[#E7EFE9] border-[#C3DACB] text-[#173B30]'
+                  }`}
+                >
+                  <p className="font-bold uppercase tracking-wider">
+                    Chẩn đoán hành vi mới nhất: {inspected.profile.latestLearnerState}
+                  </p>
+                  <p className="tabular-nums">
+                    Tỷ lệ đúng: <strong>{inspected.profile.latestAccuracyRate ?? inspected.profile.overallMastery}%</strong> ·
+                    Nắm chắc: <strong>{inspected.profile.overallMastery}%</strong>
+                    {inspected.profile.latestAvgTimeSec
+                      ? ` · TB ${inspected.profile.latestAvgTimeSec}s/câu`
+                      : ''}
+                    {inspected.profile.latestRapidGuessCount
+                      ? ` · ${inspected.profile.latestRapidGuessCount} câu ≤ 5s`
+                      : ''}
+                  </p>
+                </div>
+              )}
+
               <div className="grid grid-cols-3 gap-3">
                 <div className="rounded-2xl bg-[#705E38] text-white p-3.5">
                   <p className="text-[11px] text-[#E0C88B]">Thành thạo</p>

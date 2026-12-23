@@ -7,6 +7,7 @@ import {
   Compass,
   LayoutGrid,
   LogOut,
+  TrendingUp,
   Users,
   WifiOff,
   X,
@@ -18,7 +19,7 @@ export interface NavItem {
   id: string;
   label: string;
   sidebarLabel?: string;
-  icon: 'path' | 'materials' | 'stats' | 'more' | 'users' | 'questions';
+  icon: 'path' | 'materials' | 'stats' | 'charts' | 'more' | 'users' | 'questions';
 }
 
 interface AppShellProps {
@@ -49,6 +50,8 @@ function renderIcon(icon: NavItem['icon'], className = 'w-5 h-5') {
       return <BookOpen className={className} />;
     case 'stats':
       return <BarChart3 className={className} />;
+    case 'charts':
+      return <TrendingUp className={className} />;
     case 'users':
       return <Users className={className} />;
     case 'questions':
@@ -232,7 +235,11 @@ export function AppShell({
           aria-label="Thanh điều hướng dưới"
           className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-[#EAE4D6] px-2 pt-2 pb-safe"
         >
-          <div className="max-w-lg mx-auto grid grid-cols-4 gap-1">
+          <div
+            className={`max-w-lg mx-auto grid gap-1 ${
+              navItems.length >= 5 ? 'grid-cols-5' : 'grid-cols-4'
+            }`}
+          >
             {navItems.map((item) => {
               const isActive = activeTab === item.id;
               return (

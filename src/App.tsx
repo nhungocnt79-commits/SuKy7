@@ -9,9 +9,11 @@ import { MaterialsView } from './components/student/MaterialsView';
 import { OfflineRecoveryView } from './components/student/OfflineRecoveryView';
 import { PracticeView } from './components/student/PracticeView';
 import { ResultView } from './components/student/ResultView';
+import { StudentChartsView } from './components/student/StudentChartsView';
 import { StudentPathView } from './components/student/StudentPathView';
 import { TopicDetailView } from './components/student/TopicDetailView';
 import { FirebaseAnalyticsExportModal } from './components/teacher/FirebaseAnalyticsExportModal';
+import { TeacherCompetencyChartsView } from './components/teacher/TeacherCompetencyChartsView';
 import { TeacherQuestionBankView } from './components/teacher/TeacherQuestionBankView';
 import { TeacherReportView } from './components/teacher/TeacherReportView';
 import { TeacherUsersView, type FirebaseSeedUiState } from './components/teacher/TeacherUsersView';
@@ -39,6 +41,8 @@ import {
   subscribeToMasteryProfiles,
   subscribeToQuestions,
   subscribeToSessions,
+  subscribeToStudentMasteryProfiles,
+  subscribeToStudentSessions,
   subscribeToUsers,
   upsertAccountToFirestore,
   upsertMasteryProfileToFirestore,
@@ -46,8 +50,10 @@ import {
 } from './services/firestoreService';
 import {
   analyzeQuizBehavior,
-  classifyQuestionHesitation,
+  computeWeightedTopicMastery,
   createSeedQuizHistoryForStudent,
+  evaluateQuestionBehavior,
+  normalizeCompletedQuizResult,
 } from './utils/quizAnalytics';
 import type {
   Account,
@@ -56,6 +62,7 @@ import type {
   CompletedQuizResult,
   FirestoreMasteryProfileRecord,
   FirestoreSessionRecord,
+  LearnerStateLabel,
   MaterialItem,
   NotificationItem,
   Question,
@@ -253,46 +260,76 @@ export default function App() {
           }, handleSyncError)
         );
 
-        // Sync live mastery_profiles for both Teacher/Admin (class report) & Student (cross-device sync)
-        unsubscribers.push(
-          subscribeToMasteryProfiles((remoteList) => {
-            if (cancelled) return;
-            setRemoteMasteryProfiles(remoteList);
-            setFirebaseSyncError('');
+        // Role-scoped real-time Firestore listeners (strict isolation for Students!)
+        if (session.role === 'student') {
+          const myUserId = session.account.id;
+          unsubscribers.push(
+            subscribeToStudentMasteryProfiles(
+              myUserId,
+              (myDocs) => {
+                if (cancelled) return;
+                setRemoteMasteryProfiles(myDocs);
+                setFirebaseSyncError('');
 
-            // Hydrate logged-in student's own topic progress if newer remote data exists
-            if (session.role === 'student') {
-              const myDocs = remoteList.filter((m) => m.userId === session.account.id);
-              if (myDocs.length > 0) {
-                setProgressByStudent((prev) => {
-                  const base =
-                    prev[session.account.id] ||
-                    createInitialProgressForStudent(session.account.id);
-                  const nextMap = { ...base };
-                  myDocs.forEach((docItem) => {
-                    if (!docItem.topicId) return;
-                    const existing = nextMap[docItem.topicId];
-                    nextMap[docItem.topicId] = {
-                      topicId: docItem.topicId,
-                      status: docItem.status,
-                      completedParts: Math.max(
-                        existing?.completedParts ?? 0,
-                        docItem.completedParts
-                      ),
-                      mastery: Math.max(existing?.mastery ?? 0, docItem.mastery),
-                      lastSavedAt: docItem.lastSavedAt || existing?.lastSavedAt || '',
-                      weakSubTopic: docItem.weakSubTopic ?? existing?.weakSubTopic,
-                    };
+                if (myDocs.length > 0) {
+                  setProgressByStudent((prev) => {
+                    const base =
+                      prev[myUserId] || createInitialProgressForStudent(myUserId);
+                    const nextMap = { ...base };
+                    myDocs.forEach((docItem) => {
+                      if (!docItem.topicId) return;
+                      const existing = nextMap[docItem.topicId];
+                      nextMap[docItem.topicId] = {
+                        topicId: docItem.topicId,
+                        status: docItem.status,
+                        completedParts: Math.max(
+                          existing?.completedParts ?? 0,
+                          docItem.completedParts
+                        ),
+                        mastery: Number(
+                          docItem.mastery ?? docItem.masteryScore ?? existing?.mastery ?? 0
+                        ),
+                        accuracyRate:
+                          docItem.accuracyRate > 0 ? docItem.accuracyRate : existing?.accuracyRate,
+                        learnerState:
+                          (docItem.learnerState as LearnerStateLabel) || existing?.learnerState,
+                        rapidGuessCount: docItem.rapidGuessCount ?? existing?.rapidGuessCount,
+                        avgTimeSec: docItem.avgTimeSec ?? existing?.avgTimeSec,
+                        lastSavedAt: docItem.lastSavedAt || existing?.lastSavedAt || '',
+                        weakSubTopic: docItem.weakSubTopic ?? existing?.weakSubTopic,
+                      };
+                    });
+                    return { ...prev, [myUserId]: nextMap };
                   });
-                  return { ...prev, [session.account.id]: nextMap };
-                });
-              }
-            }
-          }, handleSyncError)
-        );
+                }
+              },
+              handleSyncError
+            )
+          );
 
-        // Teacher & Admin real-time subscriptions to `users` and `sessions`
-        if (session.role === 'teacher') {
+          unsubscribers.push(
+            subscribeToStudentSessions(
+              myUserId,
+              (mySessions) => {
+                if (!cancelled) {
+                  setRemoteSessions(mySessions);
+                  setFirebaseSyncError('');
+                }
+              },
+              handleSyncError
+            )
+          );
+        } else {
+          // Teacher & Admin real-time subscriptions to ALL `users`, `mastery_profiles`, and `sessions`
+          unsubscribers.push(
+            subscribeToMasteryProfiles((remoteList) => {
+              if (!cancelled) {
+                setRemoteMasteryProfiles(remoteList);
+                setFirebaseSyncError('');
+              }
+            }, handleSyncError)
+          );
+
           unsubscribers.push(
             subscribeToUsers((remoteUsers) => {
               if (!cancelled && remoteUsers.length > 0) {
@@ -337,12 +374,12 @@ export default function App() {
     [progressByStudent, activeStudentId]
   );
   const currentQuizDraft = draftsByStudent[activeStudentId] || null;
-  const currentStudentQuizHistory = useMemo<CompletedQuizResult[]>(
-    () =>
+  const currentStudentQuizHistory = useMemo<CompletedQuizResult[]>(() => {
+    const rawList =
       quizHistoryByStudent[activeStudentId] ??
-      createSeedQuizHistoryForStudent(activeStudentId, questions),
-    [quizHistoryByStudent, activeStudentId, questions]
-  );
+      createSeedQuizHistoryForStudent(activeStudentId, questions);
+    return rawList.map((item) => normalizeCompletedQuizResult(item, questions));
+  }, [quizHistoryByStudent, activeStudentId, questions]);
 
   const setCurrentQuizDraft = (draft: ActiveQuizDraft | null) => {
     setDraftsByStudent((prev) => ({
@@ -366,30 +403,39 @@ export default function App() {
     Object.entries(progressByStudent).forEach(([studentId, map]) => {
       const base = merged[studentId];
       if (!base) return;
-      const assessed = LESSON_TOPICS.map((t) => map[t.id]?.mastery ?? 0).filter((m) => m > 0);
+      const assessedEntries = LESSON_TOPICS.map((t) => map[t.id]).filter(
+        (item): item is TopicProgressState => Boolean(item && (item.mastery > 0 || item.learnerState))
+      );
       const completedCount = LESSON_TOPICS.filter((t) => map[t.id]?.status === 'completed').length;
       const avg =
-        assessed.length > 0
-          ? Math.round(assessed.reduce((a, b) => a + b, 0) / assessed.length)
+        assessedEntries.length > 0
+          ? Math.round(
+              assessedEntries.reduce((a, b) => a + b.mastery, 0) / assessedEntries.length
+            )
           : base.overallMastery;
       const weakEntry = LESSON_TOPICS.map((t) => map[t.id]?.weakSubTopic).find(Boolean);
+      const latestWithState = assessedEntries.find((item) => Boolean(item.learnerState));
       const topicMastery: Record<string, number> = { ...base.topicMastery };
       LESSON_TOPICS.forEach((t) => {
-        if (map[t.id]) {
+        if (map[t.id] && (map[t.id].mastery > 0 || map[t.id].learnerState)) {
           topicMastery[t.id] = map[t.id].mastery;
         }
       });
 
       merged[studentId] = {
         ...base,
-        overallMastery: Math.max(base.overallMastery, avg),
+        overallMastery: avg,
+        latestAccuracyRate: latestWithState?.accuracyRate ?? base.latestAccuracyRate,
+        latestLearnerState: latestWithState?.learnerState ?? base.latestLearnerState,
+        latestRapidGuessCount: latestWithState?.rapidGuessCount ?? base.latestRapidGuessCount,
+        latestAvgTimeSec: latestWithState?.avgTimeSec ?? base.latestAvgTimeSec,
         completedLessons: completedCount,
         suggestedReviewTopic: weakEntry || base.suggestedReviewTopic,
         topicMastery,
       };
     });
 
-    // 2. Merge real-time Firestore `mastery_profiles`
+    // 2. Merge real-time Firestore `mastery_profiles` (trusting latest weighted mastery, NOT Math.max)
     const remoteByStudent = new Map<string, FirestoreMasteryProfileRecord[]>();
     remoteMasteryProfiles.forEach((rec) => {
       if (!rec.userId) return;
@@ -413,55 +459,79 @@ export default function App() {
         recentActivity: [],
       };
 
+      const sortedRecs = [...records].sort((a, b) =>
+        (b.updatedAtIso || '').localeCompare(a.updatedAtIso || '')
+      );
       const topicMastery: Record<string, number> = { ...base.topicMastery };
-      let completedLessons = base.completedLessons;
       let latestWeak = base.suggestedReviewTopic;
 
-      records.forEach((r) => {
+      sortedRecs.forEach((r) => {
         if (r.topicId) {
-          topicMastery[r.topicId] = Math.max(topicMastery[r.topicId] ?? 0, r.mastery);
+          topicMastery[r.topicId] = Number(r.mastery ?? r.masteryScore ?? 0);
         }
-        if (r.weakSubTopic) {
+        if (r.weakSubTopic && latestWeak === base.suggestedReviewTopic) {
           latestWeak = r.weakSubTopic;
         }
       });
 
-      const remoteCompleted = records.filter((r) => r.status === 'completed').length;
-      completedLessons = Math.max(completedLessons, remoteCompleted);
-
+      const newestRec = sortedRecs.find((r) => Boolean(r.learnerState)) || sortedRecs[0];
+      const remoteCompleted = sortedRecs.filter((r) => r.status === 'completed').length;
       const assessedScores = Object.values(topicMastery).filter((v) => v > 0);
       const computedAvg =
         assessedScores.length > 0
           ? Math.round(assessedScores.reduce((a, b) => a + b, 0) / assessedScores.length)
+          : sortedRecs.length > 0
+          ? Number(sortedRecs[0].mastery ?? 0)
           : base.overallMastery;
 
       merged[studentId] = {
         ...base,
         overallMastery: computedAvg,
-        completedLessons,
+        latestAccuracyRate:
+          newestRec && newestRec.accuracyRate > 0
+            ? newestRec.accuracyRate
+            : base.latestAccuracyRate,
+        latestLearnerState:
+          (newestRec?.learnerState as LearnerStateLabel) || base.latestLearnerState,
+        latestRapidGuessCount: newestRec?.rapidGuessCount ?? base.latestRapidGuessCount,
+        latestAvgTimeSec: newestRec?.avgTimeSec ?? base.latestAvgTimeSec,
+        completedLessons: remoteCompleted,
         suggestedReviewTopic: latestWeak,
         topicMastery,
         levelScores: {
           nhanBiet: Math.min(100, Math.round(computedAvg + 8)),
           thongHieu: computedAvg,
-          vanDung: Math.max(20, Math.round(computedAvg - 10)),
+          vanDung: Math.max(0, Math.round(computedAvg - 10)),
         },
       };
     });
 
-    // 3. Reflect real-time `sessions` weekly study minutes & score updates
+    // 3. Reflect real-time `sessions` (newest first from Firestore query) for immediate behavior alerts
+    const seenSessionStudent = new Set<string>();
     remoteSessions.forEach((sess) => {
       const target = merged[sess.userId];
       if (!target) return;
       const addedMin = Math.max(1, Math.round((sess.totalTimeSec || 60) / 60));
       target.weeklyMinutes = Math.max(target.weeklyMinutes, addedMin + 15);
+      if (!seenSessionStudent.has(sess.userId)) {
+        seenSessionStudent.add(sess.userId);
+        if (sess.learnerState) {
+          target.latestLearnerState = sess.learnerState as LearnerStateLabel;
+        }
+        target.latestAccuracyRate = sess.accuracyRate;
+        target.latestRapidGuessCount = sess.rapidGuessCount;
+        target.latestAvgTimeSec = sess.avgTimeSec;
+      }
     });
 
     return merged;
   }, [profiles, progressByStudent, remoteMasteryProfiles, remoteSessions]);
 
-  // Login & Logout handlers
+  // Login & Logout handlers (clear remote caches on account switch to guarantee isolation)
   const handleLogin = (role: UserRole, account: Account) => {
+    setRemoteMasteryProfiles([]);
+    setRemoteSessions([]);
+    setFirebaseSyncError('');
     if (role === 'student' && !progressByStudent[account.id]) {
       setProgressByStudent((prev) => ({
         ...prev,
@@ -480,6 +550,8 @@ export default function App() {
 
   const handleLogout = () => {
     setSession(null);
+    setRemoteMasteryProfiles([]);
+    setRemoteSessions([]);
     setStudentSubView('none');
     setIsOfflineSimulated(false);
   };
@@ -487,8 +559,9 @@ export default function App() {
   // Build adaptive question list for a topic
   const createQuizDraft = (
     topicId: string,
-    mode: 'practice' | 'review',
-    weakSubTopic?: string
+    mode: 'practice' | 'review' | 'challenge',
+    weakSubTopic?: string,
+    guidedSlowMode = false
   ): ActiveQuizDraft => {
     const topicQuestions = questions.filter((q) => q.topicId === topicId);
     let selected: Question[] = [];
@@ -501,6 +574,11 @@ export default function App() {
         : [];
       const fallback = topicQuestions.filter((q) => !targeted.includes(q));
       selected = [...targeted, ...fallback].slice(0, 3);
+    } else if (mode === 'challenge') {
+      const levelPriority = { 'Vận dụng': 1, 'Thông hiểu': 2, 'Nhận biết': 3 };
+      selected = [...topicQuestions]
+        .sort((a, b) => levelPriority[a.cognitiveLevel] - levelPriority[b.cognitiveLevel])
+        .slice(0, 5);
     } else {
       const levelOrder = { 'Nhận biết': 1, 'Thông hiểu': 2, 'Vận dụng': 3 };
       selected = [...topicQuestions]
@@ -515,6 +593,7 @@ export default function App() {
     return {
       topicId,
       mode,
+      guidedSlowMode,
       reviewSubTopic: weakSubTopic,
       questionIds: selected.map((q) => q.id),
       currentIndex: 0,
@@ -543,11 +622,13 @@ export default function App() {
 
   const handleStartPractice = (
     topicId: string,
-    mode: 'practice' | 'review' = 'practice',
-    weakSubTopic?: string
+    mode: 'practice' | 'review' | 'challenge' = 'practice',
+    weakSubTopic?: string,
+    guidedSlowMode = false
   ) => {
     setSelectedTopicId(topicId);
     if (
+      !guidedSlowMode &&
       currentQuizDraft &&
       currentQuizDraft.topicId === topicId &&
       currentQuizDraft.mode === mode &&
@@ -555,7 +636,7 @@ export default function App() {
     ) {
       setStudentSubView('practice');
     } else {
-      const nextDraft = createQuizDraft(topicId, mode, weakSubTopic);
+      const nextDraft = createQuizDraft(topicId, mode, weakSubTopic, guidedSlowMode);
       setCurrentQuizDraft(nextDraft);
       setStudentSubView('practice');
     }
@@ -622,11 +703,7 @@ export default function App() {
           ? finalDraft.answerPaths[qId]
           : [selectedIndex];
       const usedHint = Boolean(finalDraft.usedHints?.[qId]);
-      const hesitationLevel = classifyQuestionHesitation(
-        timeSpentSeconds,
-        answerChanges,
-        usedHint
-      );
+      const behaviorEval = evaluateQuestionBehavior(isCorrect, timeSpentSeconds, answerChanges);
 
       return {
         questionId: qId,
@@ -637,28 +714,24 @@ export default function App() {
         answerChanges,
         answerPath,
         usedHint,
-        hesitationLevel,
+        hesitationLevel: behaviorEval.hesitationLevel,
+        questionHesitationVi: behaviorEval.questionHesitationVi,
+        behaviorTag: behaviorEval.behaviorTag,
+        masteryWeight: behaviorEval.masteryWeight,
       };
     });
 
     const correctCount = records.filter((r) => r.isCorrect).length;
     const totalCount = records.length;
     const wrongRecords = records.filter((r) => !r.isCorrect);
-    const firstWrongQ =
-      wrongRecords.length > 0
-        ? questions.find((q) => q.id === wrongRecords[0].questionId)
-        : undefined;
-
-    const currentProgress = currentStudentProgress[topic.id];
-    const previousMastery = currentProgress?.mastery ? Math.min(currentProgress.mastery, 60) : 60;
-    const earnedScore = Math.round((correctCount / Math.max(1, totalCount)) * 100);
-    const computedNewMastery = Math.min(
-      100,
-      Math.max(
-        currentProgress?.mastery ?? 0,
-        Math.round(previousMastery + (earnedScore / 100) * 20)
-      )
+    const uncertainRecords = records.filter(
+      (r) =>
+        r.behaviorTag === 'Đúng nhưng phân vân' || r.behaviorTag === 'Nghi ngờ đoán mò trúng'
     );
+    const focusRecord = wrongRecords[0] || uncertainRecords[0];
+    const focusQ = focusRecord
+      ? questions.find((q) => q.id === focusRecord.questionId)
+      : undefined;
 
     const sumActiveSeconds = records.reduce(
       (sum, r) => sum + r.timeSpentSeconds + r.gapFromPreviousSeconds,
@@ -671,6 +744,18 @@ export default function App() {
     const syncedAt = formatCurrentTime();
     const analytics = analyzeQuizBehavior(records, questions, totalDurationSeconds);
 
+    // Requirement 2: Weighted update (70% latest masteryScore + 30% previous topic mastery)
+    const currentProgress = currentStudentProgress[topic.id];
+    const previousTopicMastery = currentProgress?.mastery ?? 0;
+    const hasPriorAttempt =
+      previousTopicMastery > 0 ||
+      currentStudentQuizHistory.some((h) => h.topicId === topic.id);
+    const computedNewMastery = computeWeightedTopicMastery(
+      previousTopicMastery,
+      analytics.masteryScore,
+      hasPriorAttempt
+    );
+
     const result: CompletedQuizResult = {
       id: `QR-${Date.now()}`,
       topicId: topic.id,
@@ -679,14 +764,14 @@ export default function App() {
       mode: finalDraft.mode,
       correctCount,
       totalCount,
+      accuracyRate: analytics.accuracyRate,
+      masteryScore: analytics.masteryScore,
+      learnerState: analytics.learnerState,
       durationMinutes: elapsedMin,
       totalDurationSeconds: analytics.totalDurationSeconds,
-      previousMastery:
-        currentProgress?.mastery && currentProgress.mastery < computedNewMastery
-          ? currentProgress.mastery
-          : Math.max(0, computedNewMastery - 15),
+      previousMastery: previousTopicMastery,
       newMastery: computedNewMastery,
-      weakSubTopic: firstWrongQ?.subTopic,
+      weakSubTopic: focusQ?.subTopic,
       weakCount: wrongRecords.length,
       records,
       analytics,
@@ -694,14 +779,20 @@ export default function App() {
       completedDateLabel: `Hôm nay · ${syncedAt}`,
     };
 
-    const shouldComplete = computedNewMastery >= 80 || wrongRecords.length === 0;
+    const shouldComplete =
+      analytics.learnerStateCode === 'mastered_confident' ||
+      (computedNewMastery >= 80 && analytics.masteryScore >= 75);
     const updatedTopicProgress: TopicProgressState = {
       topicId: topic.id,
       status: shouldComplete ? 'completed' : 'in_progress',
-      completedParts: topic.parts.length,
+      completedParts: Math.max(currentProgress?.completedParts ?? 0, topic.parts.length),
       mastery: computedNewMastery,
+      accuracyRate: analytics.accuracyRate,
+      learnerState: analytics.learnerState,
+      rapidGuessCount: analytics.rapidGuessCount,
+      avgTimeSec: analytics.avgTimeSec,
       lastSavedAt: syncedAt,
-      weakSubTopic: firstWrongQ?.subTopic,
+      weakSubTopic: focusQ?.subTopic,
     };
 
     setProgressByStudent((prev) => {
@@ -709,7 +800,7 @@ export default function App() {
         ...(prev[activeStudentId] || createInitialProgressForStudent(activeStudentId)),
       };
       studentMap[topic.id] = updatedTopicProgress;
-      if (computedNewMastery >= 75) {
+      if (computedNewMastery >= 75 && analytics.masteryScore >= 60) {
         const nextTopic = LESSON_TOPICS.find((t) => t.number === topic.number + 1);
         if (nextTopic && studentMap[nextTopic.id]?.status === 'locked') {
           studentMap[nextTopic.id] = {
@@ -945,6 +1036,12 @@ export default function App() {
     { id: 'path', label: 'Lộ trình', sidebarLabel: 'Lộ trình học', icon: 'path' },
     { id: 'materials', label: 'Học liệu', sidebarLabel: 'Kho học liệu', icon: 'materials' },
     { id: 'competency', label: 'Năng lực', sidebarLabel: 'Năng lực & Ôn tập', icon: 'stats' },
+    {
+      id: 'student-charts',
+      label: 'Biểu đồ',
+      sidebarLabel: 'Biểu đồ năng lực của tôi',
+      icon: 'charts',
+    },
     { id: 'account', label: 'Thêm', sidebarLabel: 'Tài khoản', icon: 'more' },
   ];
 
@@ -952,6 +1049,12 @@ export default function App() {
     { id: 'users', label: 'Người dùng', sidebarLabel: 'Người dùng', icon: 'users' },
     { id: 'questions', label: 'Câu hỏi', sidebarLabel: 'Ngân hàng câu hỏi', icon: 'questions' },
     { id: 'report', label: 'Báo cáo', sidebarLabel: 'Báo cáo lớp học', icon: 'stats' },
+    {
+      id: 'competency-charts',
+      label: 'Biểu đồ',
+      sidebarLabel: 'Biểu đồ năng lực học sinh',
+      icon: 'charts',
+    },
     { id: 'account', label: 'Thêm', sidebarLabel: 'Tài khoản', icon: 'more' },
   ];
 
@@ -974,6 +1077,10 @@ export default function App() {
     } else if (activeTab === 'competency') {
       headerKicker = 'MỖI NGÀY TIẾN BỘ MỘT CHÚT';
       headerTitle = 'Năng lực của tôi';
+    } else if (activeTab === 'student-charts') {
+      headerKicker = 'PHÂN TÍCH NĂNG LỰC CÁ NHÂN';
+      headerTitle = 'Biểu đồ năng lực của tôi';
+      headerSubtitle = 'Theo dõi chỉ số nắm chắc thực chất và tiến bộ qua từng lần làm bài.';
     } else if (activeTab === 'account') {
       headerKicker = 'KHÔNG GIAN HỌC SINH';
       headerTitle = 'Tài khoản';
@@ -984,6 +1091,9 @@ export default function App() {
     if (activeTab === 'report') {
       headerTitle = 'Báo cáo lớp học';
       headerSubtitle = 'Theo dõi tiến bộ, hỗ trợ đúng lúc.';
+    } else if (activeTab === 'competency-charts') {
+      headerTitle = 'Biểu đồ năng lực học sinh';
+      headerSubtitle = 'Phân tích trực quan trạng thái hành vi và tiến bộ toàn khối theo thời gian thực.';
     } else if (activeTab === 'users') {
       headerTitle = 'Người dùng';
     } else if (activeTab === 'questions') {
@@ -1053,7 +1163,15 @@ export default function App() {
             result={lastResult}
             questions={questions}
             onBack={() => setStudentSubView('topic-detail')}
-            onStartTargetedReview={(tid, weak) => handleStartPractice(tid, 'review', weak)}
+            onStartStudyTheory={(tid) => handleStartStudy(tid)}
+            onStartGuidedSlowReview={(tid, weak) => handleStartPractice(tid, 'review', weak, true)}
+            onStartTargetedReview={(tid, weak) => handleStartPractice(tid, 'review', weak, false)}
+            onStartChallengeMode={(tid) => handleStartPractice(tid, 'challenge')}
+            onOpenMaterials={() => {
+              setStudentSubView('none');
+              setActiveTab('materials');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
             onReturnToPath={() => {
               setStudentSubView('none');
               setActiveTab('path');
@@ -1133,8 +1251,89 @@ export default function App() {
             questions={questions}
             onStartReview={(tid, weak) => handleStartPractice(tid, 'review', weak)}
             onOpenTopic={handleOpenTopic}
+            onOpenCharts={() => {
+              setActiveTab('student-charts');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
           />
         )}
+
+        {role === 'student' && activeTab === 'student-charts' && (() => {
+          const ownRemoteSessions = remoteSessions.filter((s) => s.userId === account.id);
+          const remoteSessIds = new Set(ownRemoteSessions.map((s) => s.sessionId));
+          const localRealSessions: FirestoreSessionRecord[] = (
+            quizHistoryByStudent[account.id] || []
+          )
+            .filter((item) => !item.id.startsWith('QR-SEED-') && !remoteSessIds.has(item.id))
+            .map((item) => ({
+              sessionId: item.id,
+              userId: account.id,
+              studentName: account.fullName,
+              className: account.className || '7A',
+              topicId: item.topicId,
+              examId: `EX_${item.topicId}`,
+              sessionType:
+                item.mode === 'review' ? 'review' : item.mode === 'challenge' ? 'exam' : 'practice',
+              score: item.analytics.accuracyRate,
+              accuracyRate: item.analytics.accuracyRate,
+              masteryScore: item.analytics.masteryScore,
+              learnerState: item.analytics.learnerState,
+              rapidGuessCount: item.analytics.rapidGuessCount,
+              avgTimeSec: item.analytics.avgTimeSec,
+              totalQuestions: item.totalCount,
+              correctCount: item.correctCount,
+              totalTimeSec: item.analytics.totalDurationSeconds,
+              averageGapSec: item.analytics.averageGapSeconds,
+              totalAnswerChanges: item.analytics.totalAnswerChanges,
+              hesitationLevel: item.analytics.hesitationLabel,
+              confidenceScore: item.analytics.masteryScore,
+              verdictTitle: item.analytics.learnerState,
+              createdAtIso: new Date(
+                Number(item.id.replace('QR-', '')) || Date.now()
+              ).toISOString(),
+            }));
+
+          const ownRemoteProfiles = remoteMasteryProfiles.filter((m) => m.userId === account.id);
+          const remoteTopicIds = new Set(ownRemoteProfiles.map((m) => m.topicId));
+          const localRealProfiles: FirestoreMasteryProfileRecord[] = Object.values(
+            progressByStudent[account.id] || {}
+          )
+            .filter((p) => Boolean(p.learnerState) && !remoteTopicIds.has(p.topicId))
+            .map((p) => {
+              const topic = LESSON_TOPICS.find((t) => t.id === p.topicId);
+              return {
+                id: `${account.id}_${p.topicId}`,
+                userId: account.id,
+                studentName: account.fullName,
+                className: account.className || '7A',
+                topicId: p.topicId,
+                topicTitle: topic?.title || p.topicId,
+                status: p.status,
+                completedParts: p.completedParts,
+                mastery: p.mastery,
+                masteryScore: p.mastery,
+                accuracyRate: p.accuracyRate ?? p.mastery,
+                learnerState: p.learnerState || '',
+                rapidGuessCount: p.rapidGuessCount ?? 0,
+                avgTimeSec: p.avgTimeSec ?? 0,
+                weakSubTopic: p.weakSubTopic ?? null,
+                lastSavedAt: p.lastSavedAt,
+              };
+            });
+
+          return (
+            <StudentChartsView
+              account={account}
+              masteryProfiles={[...ownRemoteProfiles, ...localRealProfiles]}
+              sessions={[...ownRemoteSessions, ...localRealSessions]}
+              firebaseError={firebaseSyncError}
+              onStartPractice={() => {
+                setActiveTab('path');
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+            />
+          );
+        })()}
 
         {role === 'student' && activeTab === 'account' && (
           <AccountView
@@ -1158,6 +1357,15 @@ export default function App() {
             onSeedFirebase={handleSeedFirebase}
             seedState={seedState}
             onOpenAnalyticsExport={() => setAnalyticsExportOpen(true)}
+          />
+        )}
+
+        {role === 'teacher' && activeTab === 'competency-charts' && (
+          <TeacherCompetencyChartsView
+            accounts={accounts}
+            masteryProfiles={remoteMasteryProfiles}
+            sessions={remoteSessions}
+            firebaseError={firebaseSyncError}
           />
         )}
 

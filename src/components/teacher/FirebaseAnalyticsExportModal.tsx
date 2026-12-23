@@ -187,19 +187,19 @@ export function FirebaseAnalyticsExportModal({
                     {
                       key: 'answer_logs' as const,
                       title: 'answer_logs.csv',
-                      desc: 'Chi tiết từng câu: timeSpentSec, answerChanges, hesitationLevel, isCorrect',
+                      desc: 'Chi tiết từng câu: isCorrect, timeSpentSec, answerChanges, hesitationLevel, behaviorTag, masteryWeight',
                       count: bundle.answerLogs.length,
                     },
                     {
                       key: 'sessions' as const,
                       title: 'sessions.csv',
-                      desc: 'Danh sách phiên làm bài: điểm số, tổng thời gian, loại bài',
+                      desc: 'Phiên làm bài: accuracyRate, masteryScore, learnerState, rapidGuessCount, avgTimeSec, tổng thời gian',
                       count: bundle.sessions.length,
                     },
                     {
                       key: 'mastery_profiles' as const,
                       title: 'mastery_profiles.csv',
-                      desc: 'Điểm thành thạo & trạng thái lộ trình thích ứng theo học sinh – chủ đề',
+                      desc: 'Hồ sơ thành thạo có trọng số (70/30): masteryScore, accuracyRate, learnerState, rapidGuessCount, avgTimeSec',
                       count: bundle.masteryProfiles.length,
                     },
                   ]

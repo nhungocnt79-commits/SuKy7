@@ -87,14 +87,33 @@ export interface MaterialItem {
   vnHeritageNote?: string;
 }
 
-export type HesitationLevel = 'confident' | 'moderate' | 'high';
+export type HesitationLevel = 'confident' | 'moderate' | 'high' | 'guessing';
 
-export type MasteryVerdictCode =
-  | 'mastered_confident'
-  | 'correct_but_hesitant'
-  | 'fast_but_inaccurate'
-  | 'developing_uncertain'
-  | 'needs_foundation';
+export type QuestionBehaviorTag =
+  | 'Nghi ngờ đoán mò trúng'
+  | 'Vững kiến thức & Tự tin'
+  | 'Đúng nhưng phân vân'
+  | 'Làm ẩu / Chọn bừa'
+  | 'Ngộ nhận kiến thức'
+  | 'Hổng kiến thức & Lúng túng';
+
+export type FirestoreHesitationVi = 'Thấp' | 'Trung bình' | 'Cao' | 'Đoán mò';
+
+export type LearnerStateCode =
+  | 'rapid_guessing'
+  | 'misconception'
+  | 'knowledge_gap'
+  | 'basic_uncertain'
+  | 'mastered_confident';
+
+export type LearnerStateLabel =
+  | 'Cảnh báo: Chọn bừa / Làm ẩu'
+  | 'Ngộ nhận kiến thức (Hiểu nhầm)'
+  | 'Hổng kiến thức & Lúng túng'
+  | 'Nắm cơ bản nhưng chưa chắc chắn'
+  | 'Vững kiến thức & Tự tin';
+
+export type MasteryVerdictCode = LearnerStateCode;
 
 export interface QuizAnswerRecord {
   questionId: string;
@@ -106,11 +125,15 @@ export interface QuizAnswerRecord {
   answerPath: number[];
   usedHint: boolean;
   hesitationLevel: HesitationLevel;
+  questionHesitationVi: FirestoreHesitationVi;
+  behaviorTag: QuestionBehaviorTag;
+  masteryWeight: number;
 }
 
 export interface ActiveQuizDraft {
   topicId: string;
-  mode: 'practice' | 'review';
+  mode: 'practice' | 'review' | 'challenge';
+  guidedSlowMode?: boolean;
   reviewSubTopic?: string;
   questionIds: string[];
   currentIndex: number;
@@ -128,20 +151,35 @@ export interface ActiveQuizDraft {
 export interface QuizBehaviorAnalytics {
   totalDurationSeconds: number;
   averageTimePerQuestion: number;
+  avgTimeSec: number;
   averageGapSeconds: number;
   totalAnswerChanges: number;
+  avgAnswerChanges: number;
   changedQuestionCount: number;
   changedRightToWrongCount: number;
   changedWrongToRightCount: number;
+  rapidGuessCount: number;
+  rapidGuessRate: number;
+  accuracyRate: number; // 0..100
+  masteryScore: number; // 0..100, strictly <= accuracyRate
   confidentCorrectCount: number;
   hesitantCorrectCount: number;
-  hesitationScore: number; // 0..100 (higher = more hesitant)
-  confidenceScore: number; // 0..100 (higher = more confident)
-  hesitationLabel: 'Rất tự tin' | 'Phân vân nhẹ' | 'Phân vân nhiều';
+  luckyGuessCorrectCount: number;
+  rapidGuessWrongCount: number;
+  misconceptionWrongCount: number;
+  knowledgeGapWrongCount: number;
+  hesitationScore: number; // 0..100
+  confidenceScore: number; // aligned with genuine masteryScore (0..100)
+  hesitationLabel: FirestoreHesitationVi;
+  learnerState: LearnerStateLabel;
+  learnerStateCode: LearnerStateCode;
   verdictCode: MasteryVerdictCode;
   verdictTitle: string;
   verdictSummary: string;
   masteryComment: string;
+  adaptiveActionTitle: string;
+  adaptiveActionDescription: string;
+  adaptiveActionDuration: string;
   insights: string[];
 }
 
@@ -150,9 +188,12 @@ export interface CompletedQuizResult {
   topicId: string;
   topicTitle: string;
   topicNumber: number;
-  mode: 'practice' | 'review';
+  mode: 'practice' | 'review' | 'challenge';
   correctCount: number;
   totalCount: number;
+  accuracyRate: number;
+  masteryScore: number;
+  learnerState: LearnerStateLabel;
   durationMinutes: number;
   totalDurationSeconds: number;
   previousMastery: number;
@@ -170,6 +211,10 @@ export interface TopicProgressState {
   status: 'completed' | 'in_progress' | 'locked';
   completedParts: number; // 0..3
   mastery: number; // 0..100
+  accuracyRate?: number;
+  learnerState?: LearnerStateLabel;
+  rapidGuessCount?: number;
+  avgTimeSec?: number;
   lastSavedAt: string;
   weakSubTopic?: string;
 }
@@ -178,6 +223,10 @@ export interface StudentPerformanceProfile {
   studentId: string;
   className: string;
   overallMastery: number;
+  latestAccuracyRate?: number;
+  latestLearnerState?: LearnerStateLabel;
+  latestRapidGuessCount?: number;
+  latestAvgTimeSec?: number;
   completedLessons: number;
   totalLessons: number;
   weeklyMinutes: number;
@@ -229,8 +278,6 @@ export interface ExamItem {
   description: string;
 }
 
-export type FirestoreHesitationVi = 'Thấp' | 'Trung bình' | 'Cao';
-
 export interface FirestoreSessionRecord {
   sessionId: string;
   userId: string;
@@ -240,6 +287,11 @@ export interface FirestoreSessionRecord {
   examId: string;
   sessionType: 'practice' | 'review' | 'exam';
   score: number;
+  accuracyRate: number;
+  masteryScore: number;
+  learnerState: LearnerStateLabel | string;
+  rapidGuessCount: number;
+  avgTimeSec: number;
   totalQuestions: number;
   correctCount: number;
   totalTimeSec: number;
@@ -265,6 +317,8 @@ export interface FirestoreAnswerLogRecord {
   gapFromPreviousSec?: number;
   answerChanges: number;
   hesitationLevel: FirestoreHesitationVi;
+  behaviorTag: QuestionBehaviorTag | string;
+  masteryWeight: number;
   usedHint?: boolean;
   createdAt?: unknown;
   createdAtIso?: string;
@@ -280,6 +334,11 @@ export interface FirestoreMasteryProfileRecord {
   status: 'completed' | 'in_progress' | 'locked';
   completedParts: number;
   mastery: number;
+  masteryScore: number;
+  accuracyRate: number;
+  learnerState: LearnerStateLabel | string;
+  rapidGuessCount: number;
+  avgTimeSec: number;
   weakSubTopic: string | null;
   lastSavedAt: string;
   updatedAt?: unknown;

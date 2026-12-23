@@ -237,7 +237,13 @@ export function PracticeView({
               BÀI {topic.number} · {topic.shortTitle}
             </p>
             <h1 className="text-2xl font-bold text-[#173B30] leading-tight">
-              {draft.mode === 'review' ? 'Ôn tập củng cố' : 'Luyện tập'}
+              {draft.mode === 'review'
+                ? draft.guidedSlowMode
+                  ? 'Ôn tập chậm có gợi ý'
+                  : 'Ôn tập củng cố'
+                : draft.mode === 'challenge'
+                ? 'Thử thách Vận dụng cao'
+                : 'Luyện tập'}
             </h1>
           </div>
         </div>
@@ -252,6 +258,14 @@ export function PracticeView({
           <span className="hidden sm:inline">Thử mất mạng</span>
         </button>
       </div>
+
+      {draft.guidedSlowMode && (
+        <div className="rounded-2xl bg-[#F1E8D8] border border-[#E0C88B] px-4 py-3 text-xs sm:text-sm text-[#4A3E24] leading-relaxed">
+          <strong className="text-[#705E38]">Chế độ làm chậm có gợi ý:</strong> Hãy dành ít nhất{' '}
+          <strong>10 giây</strong> đọc kỹ mốc sự kiện và bấm <em>Xem gợi ý</em> nếu còn phân vân
+          trước khi chốt đáp án nhé.
+        </div>
+      )}
 
       {/* Progress Row: Câu 3/5 + Live Timer + ✓ Đã lưu */}
       <div>
